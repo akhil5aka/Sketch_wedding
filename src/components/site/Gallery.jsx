@@ -21,6 +21,7 @@ export default function Gallery({ items = [], gap = 12, lightbox = true, targetH
     <figure key={it.id} className="group relative m-0 overflow-hidden" style={style}>
       <Photo
         item={it}
+        sizes={style?.width ? `${Math.ceil(style.width)}px` : '100vw'}
         className={`block h-full w-full transition duration-700 group-hover:scale-[1.02] ${lightbox ? 'cursor-zoom-in' : ''}`}
         onClick={lightbox ? () => setOpen(indexOf(it)) : undefined}
       />

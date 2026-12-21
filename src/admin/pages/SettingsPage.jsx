@@ -26,7 +26,7 @@ const GROUPS = [
     ['quoteTerms', 'Default quotation terms', 'long'],
   ]],
   ['About page', [['aboutHeading', 'Heading'], ['aboutText', 'Text', 'long']]],
-  ['Contact', [['phone', 'Phone'], ['whatsapp', 'WhatsApp number (digits with country code)'], ['email', 'Email'], ['location', 'Studio location'], ['instagram', 'Instagram URL'], ['facebook', 'Facebook URL'], ['youtube', 'YouTube URL']]],
+  ['Contact', [['phone', 'Phone'], ['whatsapp', 'WhatsApp number (digits with country code)'], ['email', 'Email'], ['location', 'Studio location'], ['instagram', 'Instagram URL'], ['facebook', 'Facebook URL'], ['youtube', 'YouTube URL'], ['youtubeChannelId', 'YouTube channel ID (starts with UC…, for “Latest From Our Channel”)']]],
 ];
 
 const LIMITS = { seoTitle: 60, seoDescription: 160 };

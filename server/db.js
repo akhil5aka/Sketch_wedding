@@ -61,6 +61,9 @@ export async function refresh() {
     if (!state) state = fs.existsSync(DB_FILE) ? { ...EMPTY(), ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } : EMPTY();
     return state;
   }
+  // A single always-on server (Render, a VPS) is the only writer, so its copy
+  // is always current; only serverless instances need to check for changes.
+  if (state && !process.env.VERCEL) return state;
   const v = Number((await redis.get(KEY + ':v')) || 0);
   if (!state || v !== version) {
     const raw = await redis.get(KEY);

@@ -7,7 +7,6 @@ import YouTubeBackground from '../components/site/video/YouTubeBackground';
 import FilmsComponent from '../components/FilmsComponents/FilmsComponent';
 import { Loading } from '../components/site/Status';
 
-const HAS_CHANNEL = Boolean(import.meta.env.VITE_YOUTUBE_API_KEY && import.meta.env.VITE_YOUTUBE_CHANNEL_ID);
 
 export default function FilmsPage() {
   const { data: videos, loading } = useApi('/videos');
@@ -42,7 +41,7 @@ export default function FilmsPage() {
         </section>
       ))}
 
-      {HAS_CHANNEL && <FilmsComponent />}
+      <FilmsComponent onPlay={setPlaying} exclude={videos} />
       {playing && <VideoModal video={playing} onClose={() => setPlaying(null)} />}
     </>
   );

@@ -1,5 +1,6 @@
 import express from 'express';
 import multer from 'multer';
+import compression from 'compression';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -33,6 +34,7 @@ const ready = (async () => {
 
 const app = express();
 app.disable('x-powered-by');
+app.use(compression());
 if (process.env.TRUST_PROXY || VERCEL) app.set('trust proxy', process.env.TRUST_PROXY || true);
 
 // Load the latest data before each request, and hold the response until any
@@ -157,6 +159,38 @@ api.get('/stories/:slug', (req, res) => {
 });
 
 api.get('/videos', (_req, res) => res.json(db().videos));
+
+// Newest uploads from the studio's YouTube channel, read from YouTube's public
+// feed (no API key needed). Cached for 30 minutes.
+const channelCache = new Map();
+const xmlText = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+api.get('/channel', async (_req, res) => {
+  const id = String({ ...DEFAULT_SETTINGS, ...db().settings }.youtubeChannelId || '').trim();
+  res.set('Cache-Control', 'public, max-age=600');
+  if (!/^UC[\w-]{22}$/.test(id)) return res.json([]);
+  const hit = channelCache.get(id);
+  if (hit && Date.now() - hit.at < 30 * 60 * 1000) return res.json(hit.videos);
+  try {
+    const r = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${id}`, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`feed ${r.status}`);
+    const xml = await r.text();
+    const videos = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)]
+      .map(([, e]) => ({
+        youtubeId: e.match(/<yt:videoId>([^<]+)/)?.[1],
+        title: xmlText(e.match(/<media:title>([^<]*)/)?.[1] || ''),
+        published: e.match(/<published>([^<]+)/)?.[1] || '',
+      }))
+      .filter((v) => v.youtubeId)
+      // Shorts aren't flagged in the feed; keep everything, newest first.
+      .sort((a, b) => b.published.localeCompare(a.published))
+      .map((v) => ({ ...v, id: v.youtubeId }));
+    channelCache.set(id, { at: Date.now(), videos });
+    res.json(videos);
+  } catch (err) {
+    console.error('[channel]', err.message);
+    res.json(hit?.videos || []);
+  }
+});
 
 api.get('/posts', (_req, res) => {
   res.json(db().posts.filter((p) => p.published).sort((a, b) => byDateDesc(a.publishedAt, b.publishedAt)).map(postSummary));
@@ -600,6 +634,8 @@ const SHELL = [path.join(DIST, '_shell.html'), path.join(DIST, 'index.html')].fi
 if ((PROD || VERCEL) && SHELL) {
   const indexHtml = fs.readFileSync(SHELL, 'utf8');
   app.use('/assets', express.static(path.join(DIST, 'assets'), { maxAge: '1y', immutable: true }));
+  // Photos in public/ (stories, seed images) rarely change: cache for a week.
+  for (const dir of ['Stories', 'seed']) app.use(`/${dir}`, express.static(path.join(DIST, dir), { index: false, maxAge: '7d' }));
   app.use(express.static(DIST, { index: false, maxAge: '1h' }));
   app.get(/^(?!\/(api|uploads)\/).*/, (req, res) => {
     const seo = renderSeo(req.path, originFor(req));

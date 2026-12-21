@@ -29,6 +29,8 @@ export const DEFAULT_SETTINGS = {
   instagram: '',
   facebook: '',
   youtube: '',
+  // Public channel ID (UC...). "Latest From Our Channel" on /films lists its newest uploads.
+  youtubeChannelId: process.env.YOUTUBE_CHANNEL_ID || process.env.VITE_YOUTUBE_CHANNEL_ID || 'UCx97bGV4B-lWOcFBA1fH_ZQ',
   // SEO
   siteUrl: '',
   seoTitle: 'Sketch Wedding | Wedding Photographers in Kochi, Kerala',

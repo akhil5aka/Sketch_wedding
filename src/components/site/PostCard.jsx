@@ -6,7 +6,7 @@ export default function PostCard({ post }) {
   return (
     <article className="group flex flex-col">
       <Link to={`/blog/${post.slug}`} className="block aspect-[3/2] overflow-hidden bg-sand">
-        {post.cover && <Photo photo={post.cover} className="h-full w-full object-cover transition duration-1000 group-hover:scale-105" />}
+        {post.cover && <Photo sizes="(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw" photo={post.cover} className="h-full w-full object-cover transition duration-1000 group-hover:scale-105" />}
       </Link>
       <div className="flex flex-1 flex-col pt-6">
         <p className="eyebrow">{[formatDate(post.publishedAt), post.tags?.[0]].filter(Boolean).join(' · ')}</p>
