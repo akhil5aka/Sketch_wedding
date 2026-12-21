@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { imageSize } from 'image-size';
-import { db, save, newId, uniqueSlug, ROOT, UPLOAD_DIR } from './db.js';
+import { db, save, flush, refresh, newId, uniqueSlug, ROOT, UPLOAD_DIR, STORAGE } from './db.js';
 import { seedIfEmpty, DEFAULT_SETTINGS, SEED_VIDEOS } from './seed.js';
 import { renderSeo, sitemap, robots, originFor } from './seo.js';
 import { applySeo } from './html.js';
@@ -15,20 +15,42 @@ import { SECTIONS, SIZES, ALIGNS, FITS, orientationOf, STORY_CATEGORIES } from '
 const PROD = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 4000;
 
-seedIfEmpty();
+const VERCEL = Boolean(process.env.VERCEL);
 
-// One-time upgrade for databases created before videos existed.
-if (!db().meta?.videosMigrated) {
-  const old = db().settings.featuredVideo;
-  db().videos = db().videos?.length ? db().videos : SEED_VIDEOS.map((v) => ({ id: newId(), ...v, youtubeId: old || v.youtubeId, createdAt: new Date().toISOString() }));
-  delete db().settings.featuredVideo;
-  db().meta = { ...db().meta, videosMigrated: true };
-  save();
-}
+const ready = (async () => {
+  await refresh();
+  await seedIfEmpty();
+  // One-time upgrade for databases created before videos existed.
+  if (!db().meta?.videosMigrated) {
+    const old = db().settings.featuredVideo;
+    db().videos = db().videos?.length ? db().videos : SEED_VIDEOS.map((v) => ({ id: newId(), ...v, youtubeId: old || v.youtubeId, createdAt: new Date().toISOString() }));
+    delete db().settings.featuredVideo;
+    db().meta = { ...db().meta, videosMigrated: true };
+    await save();
+  }
+})();
 
 const app = express();
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY);
+if (process.env.TRUST_PROXY || VERCEL) app.set('trust proxy', process.env.TRUST_PROXY || true);
+
+// Load the latest data before each request, and hold the response until any
+// change it made is stored (a serverless function may be frozen right after
+// it responds).
+app.use(async (req, res, next) => {
+  try {
+    await ready;
+    await refresh();
+  } catch (err) {
+    return next(err);
+  }
+  const end = res.end.bind(res);
+  res.end = (...args) => {
+    flush().catch((err) => console.error('[db] save failed', err)).finally(() => end(...args));
+    return res;
+  };
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
 
 /* ----------------------------- helpers ----------------------------- */
@@ -287,6 +309,50 @@ admin.post('/photos', upload.array('files', 50), (req, res) => {
   res.status(created.length ? 201 : 400).json({ created, failed, error: created.length ? undefined : 'No valid images were uploaded.' });
 });
 
+// Vercel: the browser uploads straight to Blob storage (function requests are
+// capped at 4.5 MB), then registers the photo here.
+admin.get('/upload-mode', (_req, res) => res.json({ mode: STORAGE === 'redis' && process.env.BLOB_READ_WRITE_TOKEN ? 'blob' : 'local' }));
+admin.post('/blob', async (req, res, next) => {
+  try {
+    const { handleUpload } = await import('@vercel/blob/client');
+    const out = await handleUpload({
+      body: req.body,
+      request: req,
+      onBeforeGenerateToken: async () => ({ allowedContentTypes: Object.keys(ALLOWED), maximumSizeInBytes: 30 * 1024 * 1024, addRandomSuffix: true }),
+    });
+    res.json(out);
+  } catch (err) {
+    err.status = 400;
+    err.expose = true;
+    next(err);
+  }
+});
+admin.post('/photos/register', (req, res) => {
+  const { url, name } = req.body || {};
+  const width = Math.round(Number(req.body?.width));
+  const height = Math.round(Number(req.body?.height));
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch { /* invalid */ }
+  if (!host.endsWith('.public.blob.vercel-storage.com') || !(width > 0 && height > 0)) return res.status(400).json({ error: 'Invalid upload.' });
+  const photo = {
+    id: newId(),
+    url,
+    file: null,
+    blob: true,
+    alt: str(String(name || '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' '), 200),
+    width,
+    height,
+    ratio: +(width / height).toFixed(4),
+    orientation: orientationOf(width / height),
+    createdAt: new Date().toISOString(),
+  };
+  db().photos.push(photo);
+  save();
+  res.status(201).json({ ...photoOut(photo), createdAt: photo.createdAt, usedIn: [] });
+});
+
 admin.patch('/photos/:id', (req, res) => {
   const p = photoById(req.params.id);
   if (!p) return notFound(res);
@@ -314,6 +380,7 @@ admin.delete('/photos/:id', (req, res) => {
       .map((b) => (b.type === 'gallery' ? { ...b, items: b.items.filter((x) => x.photoId !== id) } : b));
   }
   // Only delete files we own (uploads); never touch the repo's public/ images.
+  if (p.blob) import('@vercel/blob').then(({ del }) => del(p.url)).catch((err) => console.error('[blob] delete failed', err));
   if (p.file) {
     const target = path.resolve(UPLOAD_DIR, p.file);
     if (target.startsWith(UPLOAD_DIR + path.sep)) fs.rm(target, { force: true }, () => {});
@@ -520,8 +587,11 @@ app.get('/robots.txt', (req, res) => res.type('text/plain').send(robots(originFo
 app.get('/__seo', (req, res) => res.json(renderSeo(String(req.query.path || '/'), originFor(req))));
 
 const DIST = path.join(ROOT, 'dist');
-if (PROD && fs.existsSync(DIST)) {
-  const indexHtml = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
+// On Vercel the build renames index.html to _shell.html so every page goes
+// through here and gets its SEO tags; the CDN serves everything else.
+const SHELL = [path.join(DIST, '_shell.html'), path.join(DIST, 'index.html')].find((f) => fs.existsSync(f));
+if ((PROD || VERCEL) && SHELL) {
+  const indexHtml = fs.readFileSync(SHELL, 'utf8');
   app.use('/assets', express.static(path.join(DIST, 'assets'), { maxAge: '1y', immutable: true }));
   app.use(express.static(DIST, { index: false, maxAge: '1h' }));
   app.get(/^(?!\/(api|uploads)\/).*/, (req, res) => {
@@ -537,4 +607,6 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ error: status === 413 ? 'That file is too large (max 30 MB).' : err.expose ? err.message : 'Server error' });
 });
 
-app.listen(PORT, () => console.log(`[server] http://localhost:${PORT}${PROD ? '' : '  (API for the Vite dev server)'}`));
+if (!VERCEL) app.listen(PORT, () => console.log(`[server] http://localhost:${PORT}${PROD ? '' : '  (API for the Vite dev server)'}`));
+
+export default app;

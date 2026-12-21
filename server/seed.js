@@ -1,9 +1,9 @@
-// First-run import: turns the site's existing hard-coded content (stories in
-// public/Stories, images in src/assets) into editable database records.
-import fs from 'node:fs';
-import path from 'node:path';
-import { imageSize } from 'image-size';
-import { db, save, exists, newId, ROOT, UPLOAD_DIR } from './db.js';
+// First-run import: turns the site's original content (stories in
+// public/Stories, home images in public/seed) into editable database records.
+// Image sizes come from seed-images.json, so seeding needs no file access
+// (it also runs on Vercel, where the function can't read the site's files).
+import { createRequire } from 'node:module';
+import { db, save, exists, newId } from './db.js';
 import { orientationOf } from '../src/shared/sections.js';
 
 export const DEFAULT_SETTINGS = {
@@ -54,24 +54,15 @@ export const DEFAULT_SETTINGS = {
 
 export const SEED_VIDEOS = [{ youtubeId: 'sEjPczAi29I', title: 'Wedding Film', description: '', group: 'Cinematic Moments', featured: true, hero: false }];
 
-function dims(file) {
-  const { width, height } = imageSize(fs.readFileSync(file));
-  return { width, height, ratio: +(width / height).toFixed(4), orientation: orientationOf(width / height) };
-}
+const SIZES = createRequire(import.meta.url)('./seed-images.json');
 
-function addPhoto({ url, file, abs, alt }) {
-  const photo = { id: newId(), url, file: file || null, alt: alt || '', ...dims(abs), createdAt: new Date().toISOString() };
+function addPhoto(url, alt) {
+  const size = SIZES[url];
+  if (!size) return null;
+  const [width, height] = size;
+  const photo = { id: newId(), url, file: null, alt, width, height, ratio: +(width / height).toFixed(4), orientation: orientationOf(width / height), createdAt: new Date().toISOString() };
   db().photos.push(photo);
   return photo;
-}
-
-function copyAsset(rel, alt) {
-  const src = path.join(ROOT, 'src', 'assets', rel);
-  if (!fs.existsSync(src)) return null;
-  const name = 'seed-' + rel.replace(/[\\/]/g, '-');
-  const dest = path.join(UPLOAD_DIR, name);
-  fs.copyFileSync(src, dest);
-  return addPhoto({ url: `/uploads/${name}`, file: name, abs: dest, alt });
 }
 
 const placement = (photo, extra = {}) => ({
@@ -92,20 +83,18 @@ const SEED_STORIES = [
   { slug: 'nidhi-vaibhav', couple: 'Nidhi & Vaibhav', date: '2025-06-05', location: 'Goa' },
 ];
 
-export function seedIfEmpty() {
-  if (exists()) return false;
+export async function seedIfEmpty() {
+  if (await exists()) return false;
   const d = db();
   d.settings = { ...DEFAULT_SETTINGS };
 
   // Stories from public/Stories/<slug>/
   for (const s of SEED_STORIES) {
-    const dir = path.join(ROOT, 'public', 'Stories', s.slug);
-    if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir).filter((f) => /\.(jpe?g|png|webp)$/i.test(f));
+    const prefix = `/Stories/${s.slug}/`;
+    const files = Object.keys(SIZES).filter((u) => u.startsWith(prefix)).map((u) => u.slice(prefix.length));
+    if (!files.length) continue;
     const byName = {};
-    for (const f of files.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) {
-      byName[f] = addPhoto({ url: `/Stories/${s.slug}/${f}`, abs: path.join(dir, f), alt: s.couple });
-    }
+    for (const f of files.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) byName[f] = addPhoto(prefix + f, s.couple);
     const gallery = Object.entries(byName)
       .filter(([f]) => !/^(thumbnail|banner)\./.test(f))
       .map(([, p]) => placement(p));
@@ -128,11 +117,12 @@ export function seedIfEmpty() {
     });
   }
 
-  // Home page images from src/assets
-  const hero = ['background/bg1.jpeg', 'background/bg3.jpeg', 'background/bg4.jpeg'].map((f) => copyAsset(f, 'Wedding moment')).filter(Boolean);
-  const intro = ['sk1.jpeg', 'sk2.jpeg', 'sk3.jpeg'].map((f) => copyAsset(f, 'Wedding moment')).filter(Boolean);
-  const banner = copyAsset('banners/banner1.jpeg', 'Wedding film still');
-  const works = ['Works/work1.jpeg', 'Works/work3.jpeg', 'Works/work4.jpeg'].map((f) => copyAsset(f, 'Wedding work')).filter(Boolean);
+  // Home page images from public/seed
+  const seedPhoto = (f, alt) => addPhoto(`/seed/${f}`, alt);
+  const hero = ['background-bg1.jpeg', 'background-bg3.jpeg', 'background-bg4.jpeg'].map((f) => seedPhoto(f, 'Wedding moment')).filter(Boolean);
+  const intro = ['sk1.jpeg', 'sk2.jpeg', 'sk3.jpeg'].map((f) => seedPhoto(f, 'Wedding moment')).filter(Boolean);
+  const banner = seedPhoto('banners-banner1.jpeg', 'Wedding film still');
+  const works = ['Works-work1.jpeg', 'Works-work3.jpeg', 'Works-work4.jpeg'].map((f) => seedPhoto(f, 'Wedding work')).filter(Boolean);
 
   const messages = ['Every story starts with a smile', 'Moments that matter forever', 'Your love, our lens, eternal memories'];
   d.sections['home-hero'] = hero.map((p, i) => placement(p, { size: 'full', caption: messages[i] || '' }));
@@ -171,7 +161,7 @@ export function seedIfEmpty() {
   d.videos = SEED_VIDEOS.map((v) => ({ id: newId(), ...v, createdAt: new Date().toISOString() }));
   d.meta = { videosMigrated: true };
 
-  save();
+  await save();
   console.log(`[seed] Imported ${d.photos.length} photos, ${d.stories.length} stories and 1 sample post.`);
   return true;
 }

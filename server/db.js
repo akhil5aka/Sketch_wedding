@@ -1,6 +1,10 @@
-// Tiny JSON-file datastore. Everything lives in memory and is written to disk
-// atomically (temp file + rename) after each change. Plenty for a single-admin
-// portfolio site; swap for a real database if traffic grows.
+// Tiny JSON datastore. Everything lives in memory as one document and is
+// persisted after each change:
+//  - locally: to server/data/db.json (atomic temp file + rename)
+//  - on Vercel: to Upstash Redis (set KV_REST_API_URL/TOKEN or
+//    UPSTASH_REDIS_REST_URL/TOKEN). A version counter lets every serverless
+//    instance notice changes made by another one.
+// Plenty for a single-admin studio site.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -11,7 +15,18 @@ export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'se
 export const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(DATA_DIR, 'uploads'));
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const REDIS_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const REDIS_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+export const STORAGE = REDIS_URL && REDIS_TOKEN ? 'redis' : 'file';
+const KEY = process.env.DB_KEY || 'sketch-wedding:db';
+
+let redis = null;
+if (STORAGE === 'redis') {
+  const { Redis } = await import('@upstash/redis');
+  redis = new Redis({ url: REDIS_URL, token: REDIS_TOKEN, automaticDeserialization: false });
+} else {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
 
 const EMPTY = () => ({
   settings: {},
@@ -31,31 +46,51 @@ const EMPTY = () => ({
 });
 
 let state = null;
+let version = -1;
 
-export function exists() {
+export async function exists() {
+  if (STORAGE === 'redis') return (await redis.exists(KEY)) === 1;
   return fs.existsSync(DB_FILE);
 }
 
-export function load() {
-  state = exists() ? { ...EMPTY(), ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } : EMPTY();
+// Make sure the in-memory copy is current. Cheap when nothing changed.
+export async function refresh() {
+  if (STORAGE === 'file') {
+    if (!state) state = fs.existsSync(DB_FILE) ? { ...EMPTY(), ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } : EMPTY();
+    return state;
+  }
+  const v = Number((await redis.get(KEY + ':v')) || 0);
+  if (!state || v !== version) {
+    const raw = await redis.get(KEY);
+    state = { ...EMPTY(), ...(raw ? JSON.parse(raw) : {}) };
+    version = v;
+  }
   return state;
 }
 
 export function db() {
-  if (!state) load();
+  if (!state) throw new Error('db() used before refresh()');
   return state;
 }
 
 let writing = Promise.resolve();
 export function save() {
-  const snapshot = JSON.stringify(state, null, 2);
+  const snapshot = JSON.stringify(state);
   writing = writing.then(async () => {
+    if (STORAGE === 'redis') {
+      await redis.set(KEY, snapshot);
+      version = await redis.incr(KEY + ':v');
+      return;
+    }
     const tmp = DB_FILE + '.' + process.pid + '.tmp';
     await fs.promises.writeFile(tmp, snapshot);
     await fs.promises.rename(tmp, DB_FILE);
   });
   return writing;
 }
+
+// Resolves once every pending write has been stored.
+export const flush = () => writing;
 
 export const newId = () => crypto.randomUUID();
 

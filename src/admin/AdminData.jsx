@@ -4,6 +4,33 @@ import { api } from '../lib/api';
 
 const Ctx = createContext(null);
 
+let uploadMode = null;
+
+async function uploadLocal(files) {
+  const form = new FormData();
+  for (const f of files) form.append('files', f);
+  return api('/admin/photos', { method: 'POST', form });
+}
+
+// Hosted on Vercel: send each file straight to Blob storage, then register it.
+async function uploadToBlob(files) {
+  const { upload } = await import('@vercel/blob/client');
+  const created = [];
+  const failed = [];
+  for (const file of files) {
+    try {
+      const bmp = await createImageBitmap(file);
+      const { width, height } = bmp;
+      bmp.close();
+      const blob = await upload(`photos/${file.name.replace(/[^\w.-]+/g, '-')}`, file, { access: 'public', handleUploadUrl: '/api/admin/blob' });
+      created.push(await api('/admin/photos/register', { method: 'POST', body: { url: blob.url, width, height, name: file.name } }));
+    } catch {
+      failed.push(file.name);
+    }
+  }
+  return { created, failed };
+}
+
 export function AdminDataProvider({ children }) {
   const [photos, setPhotos] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -20,9 +47,8 @@ export function AdminDataProvider({ children }) {
   }, [reloadPhotos]);
 
   const upload = useCallback(async (files) => {
-    const form = new FormData();
-    for (const f of files) form.append('files', f);
-    const res = await api('/admin/photos', { method: 'POST', form });
+    uploadMode ||= api('/admin/upload-mode').then((r) => r.mode).catch(() => 'local');
+    const res = (await uploadMode) === 'blob' ? await uploadToBlob(files) : await uploadLocal(files);
     setPhotos((list) => [...res.created, ...list]);
     return res;
   }, []);
