@@ -1,0 +1,95 @@
+import { useEffect, useState } from 'react';
+import { api } from '../../lib/api';
+import { Button, Card, Field, PageHeader, inputCls, useToast, useUnsavedWarning } from '../ui';
+
+const GROUPS = [
+  ['Brand', [['siteName', 'Studio name'], ['tagline', 'Tagline'], ['quote', 'Signature quote', 'area']]],
+  ['Home page', [['heroTitle', 'Hero title'], ['heroSubtitle', 'Hero subtitle (used when a slide has no text)'], ['introHeading', 'Intro heading'], ['introText', 'Intro text', 'long'], ['servingLine', 'Locations line'], ['filmsTitle', 'Films banner title'], ['filmsText', 'Films banner text', 'area']]],
+  ['Search engines (SEO)', [
+    ['siteUrl', 'Website address (e.g. https://sketchwedding.com)'],
+    ['seoTitle', 'Home page title in Google results (50–60 characters)'],
+    ['seoDescription', 'Home page description in Google results (140–160 characters)', 'area'],
+    ['seoKeywords', 'Keywords (comma separated)', 'area'],
+    ['city', 'City'],
+    ['region', 'State / region'],
+    ['country', 'Country code (e.g. IN)'],
+    ['areaServed', 'Areas you serve (comma separated)'],
+    ['priceRange', 'Price range (e.g. ₹₹₹)'],
+  ]],
+  ['Business details (shown on quotations)', [
+    ['legalName', 'Business / legal name'],
+    ['gstin', 'GSTIN (optional)'],
+    ['businessAddress', 'Business address', 'area'],
+    ['currency', 'Currency code (e.g. INR)'],
+    ['defaultTaxRate', 'Default GST / tax % for new quotes'],
+    ['bankDetails', 'Bank / UPI details for payment', 'area'],
+    ['quoteTerms', 'Default quotation terms', 'long'],
+  ]],
+  ['About page', [['aboutHeading', 'Heading'], ['aboutText', 'Text', 'long']]],
+  ['Contact', [['phone', 'Phone'], ['whatsapp', 'WhatsApp number (digits with country code)'], ['email', 'Email'], ['location', 'Studio location'], ['instagram', 'Instagram URL'], ['facebook', 'Facebook URL'], ['youtube', 'YouTube URL']]],
+];
+
+const LIMITS = { seoTitle: 60, seoDescription: 160 };
+
+function GooglePreview({ form }) {
+  const url = form.siteUrl || 'https://your-website.com';
+  return (
+    <div className="mb-5 rounded-md border border-stone-200 bg-white p-4 font-[arial,sans-serif]">
+      <p className="mb-2 text-xs text-stone-500">Preview in Google search results</p>
+      <p className="text-sm text-stone-700">{url.replace(/^https?:\/\//, '')}</p>
+      <p className="truncate text-xl text-[#1a0dab]">{form.seoTitle || form.siteName}</p>
+      <p className="line-clamp-2 text-sm text-stone-600">{form.seoDescription}</p>
+    </div>
+  );
+}
+
+export default function SettingsPage() {
+  const toast = useToast();
+  const [form, setForm] = useState(null);
+  const [saved, setSaved] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api('/admin/settings').then((s) => { setForm(s); setSaved(s); });
+  }, []);
+  const dirty = form && JSON.stringify(form) !== JSON.stringify(saved);
+  useUnsavedWarning(dirty);
+  if (!form) return <p className="text-sm text-stone-500">Loading…</p>;
+
+  async function save() {
+    setBusy(true);
+    try {
+      const s = await api('/admin/settings', { method: 'PUT', body: form });
+      setForm(s);
+      setSaved(s);
+      toast('Site text saved');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHeader title="Site text & contact" subtitle='Long text fields: leave a blank line between paragraphs; start a line with "## " for a sub-heading.' actions={<Button onClick={save} disabled={!dirty || busy}>{busy ? 'Saving…' : 'Save'}</Button>} />
+      <div className="space-y-6">
+        {GROUPS.map(([title, fields]) => (
+          <Card key={title} title={title}>
+            {title.startsWith('Search') && <GooglePreview form={form} />}
+            <div className="grid gap-4 md:grid-cols-2">
+              {fields.map(([k, label, type]) => (
+                <Field key={k} label={label} className={type ? 'md:col-span-2' : ''} hint={LIMITS[k] ? `${(form[k] || '').length} / ${LIMITS[k]} characters` : undefined}>
+                  {type ? (
+                    <textarea className={inputCls} rows={type === 'long' ? 8 : 3} value={form[k] || ''} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+                  ) : (
+                    <input className={inputCls} value={form[k] || ''} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+                  )}
+                </Field>
+              ))}
+            </div>
+          </Card>
+        ))}
+      </div>
+    </>
+  );
+}

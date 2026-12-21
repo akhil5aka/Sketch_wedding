@@ -1,0 +1,540 @@
+import express from 'express';
+import multer from 'multer';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { imageSize } from 'image-size';
+import { db, save, newId, uniqueSlug, ROOT, UPLOAD_DIR } from './db.js';
+import { seedIfEmpty, DEFAULT_SETTINGS, SEED_VIDEOS } from './seed.js';
+import { renderSeo, sitemap, robots, originFor } from './seo.js';
+import { applySeo } from './html.js';
+import { erpRouter } from './erp.js';
+import { login, logout, me, requireAdmin } from './auth.js';
+import { SECTIONS, SIZES, ALIGNS, FITS, orientationOf, STORY_CATEGORIES } from '../src/shared/sections.js';
+
+const PROD = process.env.NODE_ENV === 'production';
+const PORT = Number(process.env.PORT) || 4000;
+
+seedIfEmpty();
+
+// One-time upgrade for databases created before videos existed.
+if (!db().meta?.videosMigrated) {
+  const old = db().settings.featuredVideo;
+  db().videos = db().videos?.length ? db().videos : SEED_VIDEOS.map((v) => ({ id: newId(), ...v, youtubeId: old || v.youtubeId, createdAt: new Date().toISOString() }));
+  delete db().settings.featuredVideo;
+  db().meta = { ...db().meta, videosMigrated: true };
+  save();
+}
+
+const app = express();
+app.disable('x-powered-by');
+if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY);
+app.use(express.json({ limit: '2mb' }));
+
+/* ----------------------------- helpers ----------------------------- */
+
+const str = (v, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const text = (v, max = 50000) => (typeof v === 'string' ? v.replace(/\r\n/g, '\n').slice(0, max) : '');
+const bool = (v) => v === true || v === 'true';
+const num = (v, min, max, dflt) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dflt;
+};
+const oneOf = (v, list, dflt) => (list.includes(v) ? v : dflt);
+const dateStr = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '');
+const photoById = (id) => db().photos.find((p) => p.id === id);
+const notFound = (res, what = 'Not found') => res.status(404).json({ error: what });
+
+function cleanPlacement(x) {
+  if (!x || typeof x !== 'object' || !photoById(x.photoId)) return null;
+  return {
+    id: typeof x.id === 'string' && x.id.length <= 64 ? x.id : newId(),
+    photoId: x.photoId,
+    size: oneOf(x.size, SIZES, 'auto'),
+    align: oneOf(x.align, ALIGNS, 'center'),
+    fit: oneOf(x.fit, FITS, 'cover'),
+    focusX: num(x.focusX, 0, 100, 50),
+    focusY: num(x.focusY, 0, 100, 50),
+    caption: str(x.caption, 300),
+  };
+}
+const cleanPlacements = (arr, max = 500) => (Array.isArray(arr) ? arr.map(cleanPlacement).filter(Boolean).slice(0, max) : []);
+
+function cleanBlocks(arr) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const b of arr.slice(0, 300)) {
+    if (!b || typeof b !== 'object') continue;
+    const id = typeof b.id === 'string' && b.id.length <= 64 ? b.id : newId();
+    if (b.type === 'heading' || b.type === 'paragraph') out.push({ id, type: b.type, text: text(b.text, 20000) });
+    else if (b.type === 'quote') out.push({ id, type: 'quote', text: text(b.text, 2000), cite: str(b.cite, 200) });
+    else if (b.type === 'image') {
+      const item = cleanPlacement(b.item);
+      if (item) out.push({ id, type: 'image', item });
+    } else if (b.type === 'gallery') out.push({ id, type: 'gallery', items: cleanPlacements(b.items, 100) });
+  }
+  return out;
+}
+
+const photoOut = (p) =>
+  p && { id: p.id, url: p.url, width: p.width, height: p.height, ratio: p.ratio, orientation: p.orientation, alt: p.alt };
+const resolve = (items) => (items || []).map((pl) => ({ ...pl, photo: photoOut(photoById(pl.photoId)) })).filter((pl) => pl.photo);
+const resolveBlocks = (blocks) =>
+  (blocks || [])
+    .map((b) => {
+      if (b.type === 'image') {
+        const [item] = resolve([b.item]);
+        return item ? { ...b, item } : null;
+      }
+      if (b.type === 'gallery') return { ...b, items: resolve(b.items) };
+      return b;
+    })
+    .filter(Boolean);
+
+const storySummary = (s) => ({
+  id: s.id, slug: s.slug, couple: s.couple, title: s.title, date: s.date, location: s.location,
+  category: s.category, excerpt: s.excerpt, published: s.published,
+  cover: photoOut(photoById(s.coverId)) || resolve(s.gallery)[0]?.photo || null,
+  photoCount: s.gallery.length,
+});
+const postSummary = (p) => ({
+  id: p.id, slug: p.slug, title: p.title, excerpt: p.excerpt, tags: p.tags, published: p.published,
+  publishedAt: p.publishedAt, updatedAt: p.updatedAt, cover: photoOut(photoById(p.coverId)),
+});
+const byDateDesc = (a, b) => String(b).localeCompare(String(a));
+
+/* ----------------------------- public API ----------------------------- */
+
+const api = express.Router();
+
+api.get('/site', (_req, res) => {
+  const d = db();
+  const sections = {};
+  for (const key of Object.keys(SECTIONS)) sections[key] = resolve(d.sections[key]);
+  res.json({ settings: { ...DEFAULT_SETTINGS, ...d.settings }, sections });
+});
+
+api.get('/stories', (_req, res) => {
+  res.json(db().stories.filter((s) => s.published).sort((a, b) => byDateDesc(a.date, b.date)).map(storySummary));
+});
+
+api.get('/stories/:slug', (req, res) => {
+  const list = db().stories.filter((s) => s.published).sort((a, b) => byDateDesc(a.date, b.date));
+  const i = list.findIndex((s) => s.slug === req.params.slug);
+  if (i < 0) return notFound(res, 'Story not found');
+  const s = list[i];
+  res.json({
+    ...storySummary(s),
+    body: s.body,
+    banner: photoOut(photoById(s.bannerId)) || storySummary(s).cover,
+    gallery: resolve(s.gallery),
+    prev: list[i - 1] ? { slug: list[i - 1].slug, couple: list[i - 1].couple } : null,
+    next: list[i + 1] ? { slug: list[i + 1].slug, couple: list[i + 1].couple } : null,
+  });
+});
+
+api.get('/videos', (_req, res) => res.json(db().videos));
+
+api.get('/posts', (_req, res) => {
+  res.json(db().posts.filter((p) => p.published).sort((a, b) => byDateDesc(a.publishedAt, b.publishedAt)).map(postSummary));
+});
+
+api.get('/posts/:slug', (req, res) => {
+  const list = db().posts.filter((p) => p.published).sort((a, b) => byDateDesc(a.publishedAt, b.publishedAt));
+  const i = list.findIndex((p) => p.slug === req.params.slug);
+  if (i < 0) return notFound(res, 'Post not found');
+  const p = list[i];
+  res.json({
+    ...postSummary(p),
+    blocks: resolveBlocks(p.blocks),
+    prev: list[i + 1] ? { slug: list[i + 1].slug, title: list[i + 1].title } : null,
+    next: list[i - 1] ? { slug: list[i - 1].slug, title: list[i - 1].title } : null,
+  });
+});
+
+const enquiryHits = new Map();
+api.post('/enquiries', (req, res) => {
+  const b = req.body || {};
+  if (str(b.website)) return res.json({ ok: true }); // honeypot field: bots fill it, humans never see it
+  const now = Date.now();
+  const hits = (enquiryHits.get(req.ip) || []).filter((t) => now - t < 60 * 60 * 1000);
+  if (hits.length >= 5) return res.status(429).json({ error: 'Too many enquiries from this connection. Please call or email us instead.' });
+  const e = {
+    id: newId(),
+    name: str(b.name, 120),
+    email: str(b.email, 200),
+    phone: str(b.phone, 40),
+    eventDate: dateStr(b.eventDate),
+    location: str(b.location, 200),
+    message: text(b.message, 5000).trim(),
+    read: false,
+    createdAt: new Date().toISOString(),
+  };
+  if (!e.name) return res.status(400).json({ error: 'Please tell us your name.' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.email) && !e.phone) return res.status(400).json({ error: 'Please add a valid email or phone number.' });
+  hits.push(now);
+  enquiryHits.set(req.ip, hits);
+  db().enquiries.unshift(e);
+  db().enquiries = db().enquiries.slice(0, 5000);
+  save();
+  res.status(201).json({ ok: true });
+});
+
+api.post('/auth/login', login);
+api.post('/auth/logout', logout);
+api.get('/auth/me', me);
+
+/* ----------------------------- admin API ----------------------------- */
+
+const admin = express.Router();
+admin.use(requireAdmin);
+admin.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+admin.get('/stats', (_req, res) => {
+  const d = db();
+  res.json({
+    photos: d.photos.length,
+    stories: d.stories.length,
+    publishedStories: d.stories.filter((s) => s.published).length,
+    posts: d.posts.length,
+    publishedPosts: d.posts.filter((p) => p.published).length,
+    enquiries: d.enquiries.length,
+    unread: d.enquiries.filter((e) => !e.read).length,
+    recentEnquiries: d.enquiries.slice(0, 5),
+  });
+});
+
+// --- settings
+admin.get('/settings', (_req, res) => res.json({ ...DEFAULT_SETTINGS, ...db().settings }));
+admin.put('/settings', (req, res) => {
+  const b = req.body || {};
+  const out = {};
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    const long = ['introText', 'aboutText', 'filmsText', 'seoDescription', 'seoKeywords', 'bankDetails', 'quoteTerms', 'businessAddress'].includes(key);
+    out[key] = long ? text(b[key], 20000) : str(b[key], 500);
+  }
+  out.siteUrl = /^https?:\/\/[^\s/]+/.test(out.siteUrl) ? out.siteUrl.replace(/\/+$/, '') : '';
+  db().settings = out;
+  save();
+  res.json(out);
+});
+
+// --- photos
+function usageOf(photoId) {
+  const d = db();
+  const where = [];
+  for (const [key, items] of Object.entries(d.sections)) {
+    if (items.some((x) => x.photoId === photoId)) where.push(SECTIONS[key]?.label || key);
+  }
+  for (const s of d.stories) {
+    if (s.coverId === photoId || s.bannerId === photoId || s.gallery.some((x) => x.photoId === photoId)) where.push(`Story: ${s.couple}`);
+  }
+  for (const p of d.posts) {
+    const inBlocks = p.blocks.some((b) => (b.type === 'image' && b.item.photoId === photoId) || (b.type === 'gallery' && b.items.some((x) => x.photoId === photoId)));
+    if (p.coverId === photoId || inBlocks) where.push(`Post: ${p.title}`);
+  }
+  return where;
+}
+
+admin.get('/photos', (_req, res) => {
+  res.json(
+    db()
+      .photos.slice()
+      .reverse()
+      .map((p) => ({ ...photoOut(p), createdAt: p.createdAt, usedIn: usageOf(p.id) })),
+  );
+});
+
+const ALLOWED = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/avif': '.avif' };
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: UPLOAD_DIR,
+    filename: (_req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ALLOWED[file.mimetype]}`),
+  }),
+  limits: { fileSize: 30 * 1024 * 1024, files: 50 },
+  fileFilter: (_req, file, cb) => cb(null, Boolean(ALLOWED[file.mimetype])),
+});
+
+admin.post('/photos', upload.array('files', 50), (req, res) => {
+  const created = [];
+  const failed = [];
+  for (const f of req.files || []) {
+    try {
+      const { width, height } = imageSize(fs.readFileSync(f.path));
+      if (!width || !height) throw new Error('no size');
+      const photo = {
+        id: newId(),
+        url: `/uploads/${f.filename}`,
+        file: f.filename,
+        alt: str(path.parse(f.originalname).name.replace(/[-_]+/g, ' '), 200),
+        width,
+        height,
+        ratio: +(width / height).toFixed(4),
+        orientation: orientationOf(width / height),
+        createdAt: new Date().toISOString(),
+      };
+      db().photos.push(photo);
+      created.push({ ...photoOut(photo), createdAt: photo.createdAt, usedIn: [] });
+    } catch {
+      fs.rm(f.path, () => {});
+      failed.push(f.originalname);
+    }
+  }
+  if (created.length) save();
+  res.status(created.length ? 201 : 400).json({ created, failed, error: created.length ? undefined : 'No valid images were uploaded.' });
+});
+
+admin.patch('/photos/:id', (req, res) => {
+  const p = photoById(req.params.id);
+  if (!p) return notFound(res);
+  if (typeof req.body?.alt === 'string') p.alt = str(req.body.alt, 200);
+  save();
+  res.json(photoOut(p));
+});
+
+admin.delete('/photos/:id', (req, res) => {
+  const d = db();
+  const p = photoById(req.params.id);
+  if (!p) return notFound(res);
+  const id = p.id;
+  d.photos = d.photos.filter((x) => x.id !== id);
+  for (const key of Object.keys(d.sections)) d.sections[key] = d.sections[key].filter((x) => x.photoId !== id);
+  for (const s of d.stories) {
+    s.gallery = s.gallery.filter((x) => x.photoId !== id);
+    if (s.coverId === id) s.coverId = null;
+    if (s.bannerId === id) s.bannerId = null;
+  }
+  for (const post of d.posts) {
+    if (post.coverId === id) post.coverId = null;
+    post.blocks = post.blocks
+      .filter((b) => !(b.type === 'image' && b.item.photoId === id))
+      .map((b) => (b.type === 'gallery' ? { ...b, items: b.items.filter((x) => x.photoId !== id) } : b));
+  }
+  // Only delete files we own (uploads); never touch the repo's public/ images.
+  if (p.file) {
+    const target = path.resolve(UPLOAD_DIR, p.file);
+    if (target.startsWith(UPLOAD_DIR + path.sep)) fs.rm(target, { force: true }, () => {});
+  }
+  save();
+  res.json({ ok: true });
+});
+
+// --- sections
+admin.get('/sections', (_req, res) => {
+  const d = db();
+  const out = {};
+  for (const key of Object.keys(SECTIONS)) out[key] = d.sections[key] || [];
+  res.json(out);
+});
+admin.put('/sections/:key', (req, res) => {
+  const def = SECTIONS[req.params.key];
+  if (!def) return notFound(res, 'Unknown section');
+  db().sections[req.params.key] = cleanPlacements(req.body?.items, def.max);
+  save();
+  res.json(db().sections[req.params.key]);
+});
+
+// --- stories
+function applyStory(s, b) {
+  const d = db();
+  s.couple = str(b.couple, 150) || 'Untitled story';
+  s.title = str(b.title, 250);
+  s.slug = uniqueSlug(str(b.slug, 100) || s.couple, d.stories, s.id);
+  s.date = dateStr(b.date);
+  s.location = str(b.location, 200);
+  s.category = oneOf(b.category, STORY_CATEGORIES, 'Wedding');
+  s.excerpt = str(b.excerpt, 600);
+  s.body = text(b.body, 50000);
+  s.coverId = photoById(b.coverId) ? b.coverId : null;
+  s.bannerId = photoById(b.bannerId) ? b.bannerId : null;
+  s.gallery = cleanPlacements(b.gallery, 500);
+  s.published = bool(b.published);
+  s.updatedAt = new Date().toISOString();
+  return s;
+}
+admin.get('/stories', (_req, res) => res.json(db().stories.slice().sort((a, b) => byDateDesc(a.date, b.date)).map(storySummary)));
+admin.get('/stories/:id', (req, res) => {
+  const s = db().stories.find((x) => x.id === req.params.id);
+  return s ? res.json(s) : notFound(res);
+});
+admin.post('/stories', (req, res) => {
+  const s = applyStory({ id: newId(), createdAt: new Date().toISOString() }, req.body || {});
+  db().stories.push(s);
+  save();
+  res.status(201).json(s);
+});
+admin.put('/stories/:id', (req, res) => {
+  const s = db().stories.find((x) => x.id === req.params.id);
+  if (!s) return notFound(res);
+  applyStory(s, req.body || {});
+  save();
+  res.json(s);
+});
+admin.delete('/stories/:id', (req, res) => {
+  const d = db();
+  const before = d.stories.length;
+  d.stories = d.stories.filter((x) => x.id !== req.params.id);
+  if (d.stories.length === before) return notFound(res);
+  save();
+  res.json({ ok: true });
+});
+
+// --- posts
+function applyPost(p, b) {
+  const d = db();
+  p.title = str(b.title, 250) || 'Untitled post';
+  p.slug = uniqueSlug(str(b.slug, 100) || p.title, d.posts, p.id);
+  p.excerpt = str(b.excerpt, 600);
+  p.coverId = photoById(b.coverId) ? b.coverId : null;
+  p.tags = (Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(','))
+    .map((t) => str(t, 40))
+    .filter(Boolean)
+    .slice(0, 12);
+  p.blocks = cleanBlocks(b.blocks);
+  const publish = bool(b.published);
+  if (publish && !p.published) p.publishedAt = new Date().toISOString();
+  if (b.publishedAt && dateStr(String(b.publishedAt).slice(0, 10))) p.publishedAt = new Date(b.publishedAt).toISOString();
+  p.published = publish;
+  p.updatedAt = new Date().toISOString();
+  return p;
+}
+admin.get('/posts', (_req, res) =>
+  res.json(db().posts.slice().sort((a, b) => byDateDesc(a.publishedAt || a.createdAt, b.publishedAt || b.createdAt)).map(postSummary)),
+);
+admin.get('/posts/:id', (req, res) => {
+  const p = db().posts.find((x) => x.id === req.params.id);
+  return p ? res.json(p) : notFound(res);
+});
+admin.post('/posts', (req, res) => {
+  const p = applyPost({ id: newId(), createdAt: new Date().toISOString(), published: false, publishedAt: null }, req.body || {});
+  db().posts.push(p);
+  save();
+  res.status(201).json(p);
+});
+admin.put('/posts/:id', (req, res) => {
+  const p = db().posts.find((x) => x.id === req.params.id);
+  if (!p) return notFound(res);
+  applyPost(p, req.body || {});
+  save();
+  res.json(p);
+});
+admin.delete('/posts/:id', (req, res) => {
+  const d = db();
+  const before = d.posts.length;
+  d.posts = d.posts.filter((x) => x.id !== req.params.id);
+  if (d.posts.length === before) return notFound(res);
+  save();
+  res.json({ ok: true });
+});
+
+// --- videos (YouTube)
+function youtubeId(input) {
+  const v = String(input || '').trim();
+  const m = v.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([\w-]{11})/);
+  if (m) return m[1];
+  return /^[\w-]{11}$/.test(v) ? v : null;
+}
+
+// Look up a video's title on YouTube (public oEmbed endpoint, no API key).
+async function youtubeTitle(id) {
+  try {
+    const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=' + id)}`, { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) return '';
+    return str((await r.json()).title, 200);
+  } catch {
+    return '';
+  }
+}
+
+admin.get('/videos', (_req, res) => res.json(db().videos));
+admin.put('/videos', async (req, res) => {
+  const input = Array.isArray(req.body?.items) ? req.body.items.slice(0, 100) : [];
+  const out = [];
+  const bad = [];
+  for (const v of input) {
+    const id = youtubeId(v?.youtubeId ?? v?.url);
+    if (!id) {
+      bad.push(str(v?.youtubeId ?? v?.url, 100));
+      continue;
+    }
+    const prev = db().videos.find((x) => x.id === v.id);
+    out.push({
+      id: prev ? prev.id : newId(),
+      youtubeId: id,
+      title: str(v.title, 200) || (prev?.youtubeId === id && prev.title) || (await youtubeTitle(id)),
+      description: str(v.description, 1000),
+      group: str(v.group, 80),
+      featured: bool(v.featured),
+      hero: bool(v.hero),
+      uploadDate: dateStr(v.uploadDate),
+      createdAt: prev?.createdAt || new Date().toISOString(),
+    });
+  }
+  if (bad.length) return res.status(400).json({ error: `Not a YouTube link: ${bad.join(', ')}` });
+  // Only one featured film and one hero background.
+  for (const flag of ['featured', 'hero']) {
+    let seen = false;
+    for (const v of out) {
+      if (v[flag] && seen) v[flag] = false;
+      if (v[flag]) seen = true;
+    }
+  }
+  db().videos = out;
+  save();
+  res.json(out);
+});
+
+// --- studio ERP (bookings, deliverables, tasks, quotes, finance, calendar)
+admin.use('/erp', erpRouter());
+
+// --- enquiries
+admin.get('/enquiries', (_req, res) => res.json(db().enquiries));
+admin.patch('/enquiries/:id', (req, res) => {
+  const e = db().enquiries.find((x) => x.id === req.params.id);
+  if (!e) return notFound(res);
+  e.read = bool(req.body?.read);
+  save();
+  res.json(e);
+});
+admin.delete('/enquiries/:id', (req, res) => {
+  const d = db();
+  d.enquiries = d.enquiries.filter((x) => x.id !== req.params.id);
+  save();
+  res.json({ ok: true });
+});
+
+api.use('/admin', admin);
+api.use((_req, res) => notFound(res));
+app.use('/api', api);
+
+/* ----------------------------- static files ----------------------------- */
+
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true }));
+
+app.get('/sitemap.xml', (req, res) => res.type('application/xml').send(sitemap(originFor(req))));
+app.get('/robots.txt', (req, res) => res.type('text/plain').send(robots(originFor(req))));
+// Used by the Vite dev server so development pages get the same SEO tags.
+app.get('/__seo', (req, res) => res.json(renderSeo(String(req.query.path || '/'), originFor(req))));
+
+const DIST = path.join(ROOT, 'dist');
+if (PROD && fs.existsSync(DIST)) {
+  const indexHtml = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
+  app.use('/assets', express.static(path.join(DIST, 'assets'), { maxAge: '1y', immutable: true }));
+  app.use(express.static(DIST, { index: false, maxAge: '1h' }));
+  app.get(/^(?!\/(api|uploads)\/).*/, (req, res) => {
+    const seo = renderSeo(req.path, originFor(req));
+    res.status(seo.status).type('html').set('Cache-Control', 'no-cache').send(applySeo(indexHtml, seo));
+  });
+}
+
+// Errors (including multer's "file too large")
+app.use((err, _req, res, _next) => {
+  const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : err.status || 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: status === 413 ? 'That file is too large (max 30 MB).' : err.expose ? err.message : 'Server error' });
+});
+
+app.listen(PORT, () => console.log(`[server] http://localhost:${PORT}${PROD ? '' : '  (API for the Vite dev server)'}`));

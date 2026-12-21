@@ -1,7 +1,7 @@
 # Environment Variables
 .env
 .env.*
-! .env.example
+!.env.example
 
 # Logs
 logs
@@ -28,3 +28,6 @@ dist-ssr
 *.sln
 *.sw?
 GEMINI.md
+
+# Admin portal data (uploaded photos + JSON database)
+server/data/

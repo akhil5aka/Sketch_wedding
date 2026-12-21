@@ -47,7 +47,7 @@ export default function FilmsComponent() {
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-yellow-500"></div>
+        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-gold"></div>
       </div>
     );
   }
@@ -55,17 +55,17 @@ export default function FilmsComponent() {
   if (error) {
     return (
       <div className="text-center py-20 px-4">
-        <p className="text-red-500 text-xl font-serif">Something went wrong...</p>
+        <p className="text-red-500 text-xl font-display">Something went wrong...</p>
         <p className="text-gray-600 mt-2">{error}</p>
       </div>
     );
   }
 
   return (
-    <section className="bg-white py-16 px-6 md:px-20">
+    <section className="bg-ivory py-16 px-6 md:px-20">
       <div className="max-w-7xl mx-auto text-center mb-12">
-        <h2 className="text-4xl md:text-5xl font-serif text-gray-900 mb-4">
-          Our Wedding Films
+        <h2 className="font-display text-4xl md:text-5xl uppercase tracking-[0.12em] text-ink mb-6">
+          Latest From Our Channel
         </h2>
         <p className="text-gray-600 text-lg max-w-2xl mx-auto">
           Every wedding is a cinematic journey. Explore our collection of 
@@ -75,7 +75,7 @@ export default function FilmsComponent() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 max-w-7xl mx-auto">
         {films.map((film) => (
-          <div key={film.id} className="bg-gray-50 rounded-lg overflow-hidden shadow-md hover:shadow-xl transition-shadow duration-300 flex flex-col h-full">
+          <div key={film.id} className="bg-white overflow-hidden shadow-md hover:shadow-xl transition-shadow duration-300 flex flex-col h-full">
             <div className="aspect-video relative">
                <iframe
                 className="absolute inset-0 w-full h-full"
@@ -87,7 +87,7 @@ export default function FilmsComponent() {
             </div>
             <div className="p-6 flex-grow flex flex-col justify-between">
               <div>
-                 <h3 className="text-xl font-serif text-gray-800 mb-2 line-clamp-2" title={film.title}>
+                 <h3 className="text-xl font-display text-gray-800 mb-2 line-clamp-2" title={film.title}>
                   {film.title}
                 </h3>
                 <p className="text-gray-600 text-sm line-clamp-3 mb-4">
@@ -100,7 +100,7 @@ export default function FilmsComponent() {
                   href={`https://www.youtube.com/watch?v=${film.id}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-yellow-600 hover:text-yellow-700 text-sm font-semibold transition"
+                  className="text-gold hover:text-ink text-sm font-semibold transition"
                 >
                   Watch on YouTube
                 </a>

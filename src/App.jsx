@@ -1,63 +1,74 @@
-import Hero from './components/Hero';
-import Navbar from './components/HomepageComponents/Navbar';
-
-
-import About from './components/HomepageComponents/About';
-import HeroCarousel from './components/HomepageComponents/HeroCarousel'; 
-import AboutUsBrief from './components/HomepageComponents/AboutUsBrief';
-import WeddingStorySection from './components/HomepageComponents/WeddingStorySection';
-import BottomFilimBanner from './components/HomepageComponents/BottomFilimBanner';
-import WorksShowcase from './components/HomepageComponents/WorksShowcase';
-
-import Home from "./pages/HomePage";
+import { lazy, Suspense, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Outlet, useLocation } from 'react-router-dom';
+import { SiteProvider } from './components/site/SiteContext';
+import Navbar from './components/site/Navbar';
+import Footer from './components/site/Footer';
+import { Loading } from './components/site/Status';
+import HomePage from './pages/HomePage';
+import StoriesPage from './pages/StoriesPage';
+import StoryPage from './pages/StoryPage';
+import PortfolioPage from './pages/PortfolioPage';
 import AboutPage from './pages/AboutPage';
-import StoriesPage from './pages/StoriesPage'; // Importing the StoriesPage component
-import FilmsPage from './pages/FilmsPage'; // Importing the FilmsPage component
-import StoryGallary from './components/StoriesComponents/StoryGallary'; // Importing the StoryGallary component
+import FilmsPage from './pages/FilmsPage';
+import BlogPage from './pages/BlogPage';
+import BlogPostPage from './pages/BlogPostPage';
+import ContactPage from './pages/ContactPage';
+import NotFoundPage from './pages/NotFoundPage';
+import SeoSync from './lib/SeoSync';
 
+// The admin portal is not linked anywhere on the site and is loaded as a
+// separate bundle, so visitors never download it. Change the URL with
+// VITE_ADMIN_PATH in .env (default /studio).
+const AdminApp = lazy(() => import('./admin/AdminApp'));
+const ADMIN_PATH = (import.meta.env.VITE_ADMIN_PATH || '/studio').replace(/\/$/, '');
 
-import { BrowserRouter as Router, Routes, Route,useLocation } from 'react-router-dom';
-import Footer from './components/Footer';
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
+  return null;
+}
 
-
-function LayoutWrapper({ children }) {
-  const location = useLocation();
-
-  const isStoryGallery = location.pathname.startsWith("/story/");
-
+function SiteLayout() {
   return (
-    <>
-      <Navbar hideBackground={isStoryGallery} />
-      {children}
-    </>
+    <SiteProvider>
+      <Navbar />
+      <main className="min-h-screen">
+        <Outlet />
+      </main>
+      <Footer />
+    </SiteProvider>
   );
 }
 
-
-
-function App() {
+export default function App() {
   return (
-  
-
-
-      <Router>
-      <div>
-        {/* <Navbar /> Always visible */}
-        <LayoutWrapper>
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/about" element={<AboutPage />} />
+    <BrowserRouter>
+      <ScrollToTop />
+      <SeoSync />
+      <Routes>
+        <Route
+          path={`${ADMIN_PATH}/*`}
+          element={
+            <Suspense fallback={<Loading className="h-screen" />}>
+              <AdminApp basePath={ADMIN_PATH} />
+            </Suspense>
+          }
+        />
+        <Route element={<SiteLayout />}>
+          <Route path="/" element={<HomePage />} />
           <Route path="/stories" element={<StoriesPage />} />
+          <Route path="/story/:slug" element={<StoryPage />} />
+          <Route path="/portfolio" element={<PortfolioPage />} />
+          <Route path="/about" element={<AboutPage />} />
           <Route path="/films" element={<FilmsPage />} />
-          <Route path="/story/:slug" element={<StoryGallary />} />
-          {/* Add other routes as needed */}
-        </Routes>
-        </LayoutWrapper>
-
-        <Footer /> {/* Always visible */}
-      </div>
-    </Router>
+          <Route path="/blog" element={<BlogPage />} />
+          <Route path="/blog/:slug" element={<BlogPostPage />} />
+          <Route path="/contact" element={<ContactPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+      </Routes>
+    </BrowserRouter>
   );
 }
-
-export default App;
