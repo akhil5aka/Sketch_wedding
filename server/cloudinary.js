@@ -1,0 +1,43 @@
+// Optional photo storage on Cloudinary (used on hosts whose disk is wiped on
+// restart, e.g. Render's free plan). Enabled by CLOUDINARY_URL in the form
+// cloudinary://<api_key>:<api_secret>@<cloud_name>. Uses the REST API directly.
+import crypto from 'node:crypto';
+
+const parsed = (() => {
+  try {
+    const u = new URL(process.env.CLOUDINARY_URL || '');
+    if (u.protocol !== 'cloudinary:') return null;
+    return { key: decodeURIComponent(u.username), secret: decodeURIComponent(u.password), cloud: u.hostname };
+  } catch {
+    return null;
+  }
+})();
+
+export const cloudinaryEnabled = Boolean(parsed);
+const FOLDER = process.env.CLOUDINARY_FOLDER || 'sketch-wedding';
+
+function sign(params) {
+  const base = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&');
+  return crypto.createHash('sha1').update(base + parsed.secret).digest('hex');
+}
+
+async function call(action, params, file) {
+  const signed = { ...params, timestamp: Math.floor(Date.now() / 1000) };
+  const form = new FormData();
+  for (const [k, v] of Object.entries(signed)) form.append(k, String(v));
+  form.append('api_key', parsed.key);
+  form.append('signature', sign(signed));
+  if (file) form.append('file', new Blob([file.buffer], { type: file.mimetype }), file.originalname);
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${parsed.cloud}/image/${action}`, { method: 'POST', body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error?.message || `Cloudinary ${action} failed (${res.status})`);
+  return data;
+}
+
+// Returns { url, publicId }
+export async function cloudinaryUpload(file) {
+  const out = await call('upload', { folder: FOLDER }, file);
+  return { url: out.secure_url, publicId: out.public_id };
+}
+
+export const cloudinaryDelete = (publicId) => call('destroy', { public_id: publicId });

@@ -9,6 +9,7 @@ import { seedIfEmpty, DEFAULT_SETTINGS, SEED_VIDEOS } from './seed.js';
 import { renderSeo, sitemap, robots, originFor } from './seo.js';
 import { applySeo } from './html.js';
 import { erpRouter } from './erp.js';
+import { cloudinaryEnabled, cloudinaryUpload, cloudinaryDelete } from './cloudinary.js';
 import { login, logout, me, requireAdmin } from './auth.js';
 import { SECTIONS, SIZES, ALIGNS, FITS, orientationOf, STORY_CATEGORIES } from '../src/shared/sections.js';
 
@@ -272,25 +273,29 @@ admin.get('/photos', (_req, res) => {
 
 const ALLOWED = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/avif': '.avif' };
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: UPLOAD_DIR,
-    filename: (_req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ALLOWED[file.mimetype]}`),
-  }),
+  storage: cloudinaryEnabled
+    ? multer.memoryStorage()
+    : multer.diskStorage({
+        destination: UPLOAD_DIR,
+        filename: (_req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ALLOWED[file.mimetype]}`),
+      }),
   limits: { fileSize: 30 * 1024 * 1024, files: 50 },
   fileFilter: (_req, file, cb) => cb(null, Boolean(ALLOWED[file.mimetype])),
 });
 
-admin.post('/photos', upload.array('files', 50), (req, res) => {
+admin.post('/photos', upload.array('files', 50), async (req, res) => {
   const created = [];
   const failed = [];
   for (const f of req.files || []) {
     try {
-      const { width, height } = imageSize(fs.readFileSync(f.path));
+      const { width, height } = imageSize(f.buffer || fs.readFileSync(f.path));
       if (!width || !height) throw new Error('no size');
+      const cloud = cloudinaryEnabled ? await cloudinaryUpload(f) : null;
       const photo = {
         id: newId(),
-        url: `/uploads/${f.filename}`,
-        file: f.filename,
+        url: cloud ? cloud.url : `/uploads/${f.filename}`,
+        file: cloud ? null : f.filename,
+        ...(cloud && { cloudinaryId: cloud.publicId }),
         alt: str(path.parse(f.originalname).name.replace(/[-_]+/g, ' '), 200),
         width,
         height,
@@ -300,8 +305,9 @@ admin.post('/photos', upload.array('files', 50), (req, res) => {
       };
       db().photos.push(photo);
       created.push({ ...photoOut(photo), createdAt: photo.createdAt, usedIn: [] });
-    } catch {
-      fs.rm(f.path, () => {});
+    } catch (err) {
+      console.error('[upload]', f.originalname, err.message);
+      if (f.path) fs.rm(f.path, () => {});
       failed.push(f.originalname);
     }
   }
@@ -380,6 +386,7 @@ admin.delete('/photos/:id', (req, res) => {
       .map((b) => (b.type === 'gallery' ? { ...b, items: b.items.filter((x) => x.photoId !== id) } : b));
   }
   // Only delete files we own (uploads); never touch the repo's public/ images.
+  if (p.cloudinaryId) cloudinaryDelete(p.cloudinaryId).catch((err) => console.error('[cloudinary] delete failed', err));
   if (p.blob) import('@vercel/blob').then(({ del }) => del(p.url)).catch((err) => console.error('[blob] delete failed', err));
   if (p.file) {
     const target = path.resolve(UPLOAD_DIR, p.file);

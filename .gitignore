@@ -31,3 +31,5 @@ GEMINI.md
 
 # Admin portal data (uploaded photos + JSON database)
 server/data/
+.vercel
+.env*
