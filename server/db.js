@@ -24,6 +24,8 @@ let redis = null;
 if (STORAGE === 'redis') {
   const { Redis } = await import('@upstash/redis');
   redis = new Redis({ url: REDIS_URL, token: REDIS_TOKEN, automaticDeserialization: false });
+} else if (process.env.VERCEL) {
+  throw new Error('No database connected. Add Upstash Redis to this Vercel project (Storage tab) so KV_REST_API_URL and KV_REST_API_TOKEN are set, then redeploy.');
 } else {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
