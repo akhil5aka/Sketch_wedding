@@ -22,6 +22,7 @@ import QuotesPage from './pages/QuotesPage';
 import QuoteEditor from './pages/QuoteEditor';
 import QuotePrint from './pages/QuotePrint';
 import FinancePage from './pages/FinancePage';
+import { useBusiness } from './erp/util';
 
 function useNoIndex() {
   useEffect(() => {
@@ -122,7 +123,7 @@ export default function AdminApp({ basePath }) {
           <aside className={`${menu ? 'block' : 'hidden'} border-r border-stone-200 bg-white lg:sticky lg:top-0 lg:block lg:h-screen lg:w-60 lg:shrink-0 lg:overflow-y-auto`}>
             <div className="hidden px-5 py-5 lg:block">
               <p className="text-xs font-medium uppercase tracking-widest text-stone-400">Studio</p>
-              <p className="font-display text-lg uppercase tracking-[0.2em]">Sketch Wedding</p>
+              <SidebarBrand />
             </div>
             <nav className="space-y-0.5 px-3 py-2">
               {NAV.map((item) => {
@@ -179,4 +180,11 @@ export default function AdminApp({ basePath }) {
       </AdminDataProvider>
     </ToastProvider>
   );
+}
+
+function SidebarBrand() {
+  const { logoUrl, siteName } = useBusiness();
+  return logoUrl
+    ? <img src={logoUrl} alt={siteName || 'Logo'} className="mt-2 max-h-12 max-w-[180px] object-contain" />
+    : <p className="font-display text-lg uppercase tracking-[0.2em]">{siteName || 'Sketch Wedding'}</p>;
 }

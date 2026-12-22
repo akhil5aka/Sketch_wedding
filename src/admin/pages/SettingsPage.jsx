@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { Button, Card, Field, PageHeader, inputCls, useToast, useUnsavedWarning } from '../ui';
+import PhotoField from '../components/PhotoField';
+import { setBusinessCache } from '../erp/util';
 
 const GROUPS = [
   ['Brand', [['siteName', 'Studio name'], ['tagline', 'Tagline'], ['quote', 'Signature quote', 'area']]],
@@ -61,7 +63,8 @@ export default function SettingsPage() {
       const s = await api('/admin/settings', { method: 'PUT', body: form });
       setForm(s);
       setSaved(s);
-      toast('Site text saved');
+      setBusinessCache(s);
+      toast('Settings saved');
     } catch (e) {
       toast(e.message, 'error');
     } finally {
@@ -73,6 +76,18 @@ export default function SettingsPage() {
     <>
       <PageHeader title="Site text & contact" subtitle='Long text fields: leave a blank line between paragraphs; start a line with "## " for a sub-heading.' actions={<Button onClick={save} disabled={!dirty || busy}>{busy ? 'Saving…' : 'Save'}</Button>} />
       <div className="space-y-6">
+        <Card title="Logo">
+          <div className="grid gap-6 md:grid-cols-[260px_1fr]">
+            <PhotoField label="Studio logo" value={form.logoId || null} aspect="3/1" contain onChange={(id) => setForm({ ...form, logoId: id || '' })} />
+            <div className="space-y-2 text-sm text-stone-600">
+              <p>Shown at the top of every quotation (downloaded PDF and print view) and in the admin sidebar. Upload it in the picker, then press <strong>Save</strong>.</p>
+              <p>Best results: a <strong>PNG with a transparent background</strong>, at least 600px wide, dark artwork on transparent (quotations are white). JPG works too.</p>
+              {form.logoUrl && /\.(webp|gif|avif)$/i.test(form.logoUrl) && !form.logoUrl.includes('res.cloudinary.com') && (
+                <p className="rounded-md bg-amber-50 p-2 text-amber-900">This file type can't go into a PDF. Upload the logo as PNG or JPG.</p>
+              )}
+            </div>
+          </div>
+        </Card>
         {GROUPS.map(([title, fields]) => (
           <Card key={title} title={title}>
             {title.startsWith('Search') && <GooglePreview form={form} />}

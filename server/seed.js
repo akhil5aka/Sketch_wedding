@@ -44,6 +44,8 @@ export const DEFAULT_SETTINGS = {
   areaServed: 'Kerala, Kochi, Bangalore, India, Dubai, UK',
   priceRange: '₹₹₹',
   // Business details used on quotations
+  // Media-library photo shown on quotations (PDF and print) and in the admin.
+  logoId: '',
   currency: 'INR',
   legalName: 'Sketch Wedding',
   gstin: '',

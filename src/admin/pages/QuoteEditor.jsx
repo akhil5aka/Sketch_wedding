@@ -107,7 +107,8 @@ export default function QuoteEditor({ base }) {
         actions={
           <>
             {!isNew && <Button variant="danger" onClick={remove}>Delete</Button>}
-            {!isNew && <Button variant="secondary" onClick={() => window.open(`${base}/print/quote/${id}`, '_blank')} disabled={dirty}>Print / PDF</Button>}
+            {!isNew && <a href={`/api/admin/erp/quotes/${id}/pdf`} download onClick={(e) => dirty && e.preventDefault()} title={dirty ? 'Save first' : undefined}><Button variant="secondary" disabled={dirty}>Download PDF</Button></a>}
+            {!isNew && <Button variant="secondary" onClick={() => window.open(`${base}/print/quote/${id}`, '_blank')} disabled={dirty}>Print</Button>}
             {!isNew && (form.bookingId ? (
               <Link to={`${base}/bookings/${form.bookingId}`}><Button variant="secondary">Open booking →</Button></Link>
             ) : (

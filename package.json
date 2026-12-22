@@ -23,6 +23,7 @@
     "express": "^5.3.0",
     "image-size": "^2.4.0",
     "multer": "^2.5.0",
+    "pdfmake": "^0.3.16",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.7.1"

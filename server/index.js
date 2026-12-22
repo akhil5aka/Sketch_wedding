@@ -265,7 +265,8 @@ admin.get('/stats', (_req, res) => {
 });
 
 // --- settings
-admin.get('/settings', (_req, res) => res.json({ ...DEFAULT_SETTINGS, ...db().settings }));
+const withLogo = (s) => ({ ...s, logoUrl: photoById(s.logoId)?.url || '' });
+admin.get('/settings', (_req, res) => res.json(withLogo({ ...DEFAULT_SETTINGS, ...db().settings })));
 admin.put('/settings', (req, res) => {
   const b = req.body || {};
   const out = {};
@@ -274,9 +275,10 @@ admin.put('/settings', (req, res) => {
     out[key] = long ? text(b[key], 20000) : str(b[key], 500);
   }
   out.siteUrl = /^https?:\/\/[^\s/]+/.test(out.siteUrl) ? out.siteUrl.replace(/\/+$/, '') : '';
+  if (!photoById(out.logoId)) out.logoId = '';
   db().settings = out;
   save();
-  res.json(out);
+  res.json(withLogo(out));
 });
 
 // --- photos
@@ -293,6 +295,7 @@ function usageOf(photoId) {
     const inBlocks = p.blocks.some((b) => (b.type === 'image' && b.item.photoId === photoId) || (b.type === 'gallery' && b.items.some((x) => x.photoId === photoId)));
     if (p.coverId === photoId || inBlocks) where.push(`Post: ${p.title}`);
   }
+  if (d.settings.logoId === photoId) where.push('Logo (quotations)');
   return where;
 }
 
@@ -413,6 +416,7 @@ admin.delete('/photos/:id', (req, res) => {
     if (s.coverId === id) s.coverId = null;
     if (s.bannerId === id) s.bannerId = null;
   }
+  if (d.settings.logoId === id) d.settings.logoId = '';
   for (const post of d.posts) {
     if (post.coverId === id) post.coverId = null;
     post.blocks = post.blocks

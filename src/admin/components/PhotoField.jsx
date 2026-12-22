@@ -5,7 +5,7 @@ import PhotoPicker from './PhotoPicker';
 import { OrientationBadge } from './PhotoThumb';
 
 // A single-photo chooser (cover, banner).
-export default function PhotoField({ label, hint, value, onChange, prefer, aspect = '4/3' }) {
+export default function PhotoField({ label, hint, value, onChange, prefer, aspect = '4/3', contain = false }) {
   const { byId } = useAdminData();
   const [open, setOpen] = useState(false);
   const photo = byId[value];
@@ -13,7 +13,7 @@ export default function PhotoField({ label, hint, value, onChange, prefer, aspec
     <div>
       <p className="mb-1.5 text-sm font-medium text-stone-700">{label}</p>
       <div className="overflow-hidden rounded-md border border-stone-200 bg-stone-100" style={{ aspectRatio: aspect }}>
-        {photo ? <img src={photo.url} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-xs text-stone-400">No photo</div>}
+        {photo ? <img src={photo.url} alt="" className={`h-full w-full ${contain ? 'object-contain p-3' : 'object-cover'}`} /> : <div className="flex h-full items-center justify-center text-xs text-stone-400">No photo</div>}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <Button variant="secondary" onClick={() => setOpen(true)}>{photo ? 'Change' : 'Choose'}</Button>

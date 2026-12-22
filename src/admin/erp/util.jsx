@@ -26,6 +26,8 @@ export function relative(date) {
 }
 
 let settingsCache = null;
+// Called after Settings are saved so quotations pick up the new logo/details.
+export const setBusinessCache = (s) => { settingsCache = s; };
 export function useBusiness() {
   const [s, setS] = useState(settingsCache);
   useEffect(() => {

@@ -5,6 +5,8 @@ import express from 'express';
 import { db, save, newId } from './db.js';
 import { str, text, num, oneOf, dateStr, timeStr, money } from './util.js';
 import { ERP } from '../src/shared/erp.js';
+import { DEFAULT_SETTINGS } from './seed.js';
+import { quotePdf, loadLogo } from './quotePdf.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => {
@@ -170,6 +172,21 @@ export function erpRouter() {
   }
 
   // Accepted quote -> booking (client, amount and event date carried over).
+  r.get('/quotes/:id/pdf', async (req, res, next) => {
+    try {
+      const q = db().quotes.find((x) => x.id === req.params.id);
+      if (!q) return res.status(404).json({ error: 'Not found' });
+      const s = { ...DEFAULT_SETTINGS, ...db().settings };
+      const logo = await loadLogo(db().photos.find((p) => p.id === s.logoId)?.url);
+      const pdf = await quotePdf(q, quoteTotals(q), s, logo);
+      const file = `Quotation-${q.number}-${(q.client.name || 'client').replace(/[^\w]+/g, '-')}.pdf`.replace(/-+/g, '-');
+      res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `${req.query.inline ? 'inline' : 'attachment'}; filename="${file}"`, 'Cache-Control': 'no-store' });
+      res.end(pdf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   r.post('/quotes/:id/convert', (req, res) => {
     const q = db().quotes.find((i) => i.id === req.params.id);
     if (!q) return res.status(404).json({ error: 'Not found' });

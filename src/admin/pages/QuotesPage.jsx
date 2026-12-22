@@ -10,11 +10,11 @@ export default function QuotesPage({ base }) {
   const sentTotal = rows.filter((q) => q.status === 'sent').reduce((s, q) => s + q.totals.total, 0);
   return (
     <>
-      <PageHeader title="Quotations" subtitle={`Price quotes for clients. Print or save as PDF, and convert accepted quotes into bookings.${sentTotal ? ` Awaiting reply: ${money(sentTotal)}.` : ''}`} actions={<Link to={`${base}/quotes/new`}><Button>+ New quotation</Button></Link>} />
+      <PageHeader title="Quotations" subtitle={`Price quotes for clients. Download as PDF, and convert accepted quotes into bookings.${sentTotal ? ` Awaiting reply: ${money(sentTotal)}.` : ''}`} actions={<Link to={`${base}/quotes/new`}><Button>+ New quotation</Button></Link>} />
       <div className="overflow-x-auto rounded-lg border border-stone-200 bg-white">
         <table className="w-full text-sm">
           <thead className="border-b border-stone-200 bg-stone-50 text-left text-xs uppercase tracking-wide text-stone-500">
-            <tr><th className="px-4 py-2.5">Number</th><th className="px-4 py-2.5">Client</th><th className="px-4 py-2.5">Issued</th><th className="px-4 py-2.5">Valid until</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5 text-right">Total</th></tr>
+            <tr><th className="px-4 py-2.5">Number</th><th className="px-4 py-2.5">Client</th><th className="px-4 py-2.5">Issued</th><th className="px-4 py-2.5">Valid until</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5 text-right">Total</th><th className="px-4 py-2.5" /></tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
             {rows.map((q) => (
@@ -25,6 +25,7 @@ export default function QuotesPage({ base }) {
                 <td className={`px-4 py-3 ${q.status === 'sent' && q.validUntil && q.validUntil < todayStr() ? 'text-red-700' : ''}`}>{shortDate(q.validUntil)}</td>
                 <td className="px-4 py-3"><StatusBadge list="quoteStatuses" value={q.status} /></td>
                 <td className="px-4 py-3 text-right tabular-nums">{money(q.totals.total)}</td>
+                <td className="px-4 py-3 text-right"><a href={`/api/admin/erp/quotes/${q.id}/pdf`} download className="text-xs font-medium text-stone-600 hover:underline">PDF ↓</a></td>
               </tr>
             ))}
           </tbody>

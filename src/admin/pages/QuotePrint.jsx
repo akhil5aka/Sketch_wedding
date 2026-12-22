@@ -17,12 +17,13 @@ export default function QuotePrint() {
   return (
     <div className="min-h-screen bg-stone-100 py-8 font-sans text-stone-900 print:bg-white print:py-0">
       <div className="mx-auto mb-4 flex max-w-[210mm] justify-end gap-2 print:hidden">
-        <button onClick={() => window.print()} className="rounded-md bg-stone-900 px-4 py-2 text-sm text-white">Print / Save as PDF</button>
+        <a href={`/api/admin/erp/quotes/${id}/pdf`} download className="rounded-md border border-stone-300 bg-white px-4 py-2 text-sm">Download PDF</a>
+        <button onClick={() => window.print()} className="rounded-md bg-stone-900 px-4 py-2 text-sm text-white">Print</button>
       </div>
       <article className="mx-auto max-w-[210mm] bg-white p-[16mm] shadow print:shadow-none">
         <header className="flex items-start justify-between border-b border-stone-200 pb-6">
           <div>
-            <p className="font-display text-2xl uppercase tracking-[0.25em]">{biz.legalName || biz.siteName}</p>
+            {biz.logoUrl ? <img src={biz.logoUrl} alt={biz.legalName || biz.siteName} className="max-h-[60px] max-w-[220px] object-contain" /> : <p className="font-display text-2xl uppercase tracking-[0.25em]">{biz.legalName || biz.siteName}</p>}
             <p className="mt-2 whitespace-pre-line text-xs leading-5 text-stone-600">{biz.businessAddress}{'\n'}{[biz.phone, biz.email].filter(Boolean).join(' · ')}{biz.gstin ? `\nGSTIN: ${biz.gstin}` : ''}</p>
           </div>
           <div className="text-right">
