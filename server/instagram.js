@@ -279,6 +279,12 @@ export function instagramStatus() {
 }
 
 export async function connectInstagram(token) {
+  token = String(token || '').trim();
+  // "EAA…" tokens come from Facebook Login / Graph API Explorer and only work on
+  // graph.facebook.com; this integration needs an Instagram-login token ("IG…").
+  if (/^EAA/.test(token)) {
+    throw Object.assign(new Error('This is a Facebook token (it starts with "EAA"). Use an Instagram token instead: in your Meta app open Instagram → API setup with Instagram login → Generate access tokens, add the Instagram account and press Generate token. It starts with "IG".'), { status: 400, expose: true });
+  }
   const profile = await fetchProfile(token).catch((err) => {
     throw Object.assign(new Error(err.message), { status: 400, expose: true });
   });
