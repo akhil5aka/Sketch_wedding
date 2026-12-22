@@ -291,8 +291,14 @@ const withLogo = (s) => ({ ...s, logoUrl: photoById(s.logoId)?.url || '' });
 admin.get('/settings', (_req, res) => res.json(withLogo({ ...DEFAULT_SETTINGS, ...db().settings })));
 admin.put('/settings', (req, res) => {
   const b = req.body || {};
+  // Fields left out keep their current value, so a partial save can't blank the rest.
+  const current = { ...DEFAULT_SETTINGS, ...db().settings };
   const out = {};
   for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (!(key in b)) {
+      out[key] = current[key] ?? '';
+      continue;
+    }
     const long = ['introText', 'aboutText', 'filmsText', 'seoDescription', 'seoKeywords', 'bankDetails', 'quoteTerms', 'businessAddress', 'packagesIntro'].includes(key);
     out[key] = long ? text(b[key], 20000) : str(b[key], 500);
   }
