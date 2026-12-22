@@ -1,7 +1,10 @@
 // Instagram → wedding stories.
 //
-// Uses the official "Instagram API with Instagram Login" (Business or Creator
-// accounts). The site polls the account's feed, and every new post becomes a
+// Works with both official setups (Business or Creator accounts):
+//  - "Instagram API with Instagram Login": tokens start with "IG", calls go to
+//    graph.instagram.com/me, renewed here every week;
+//  - "Unified login" / Facebook login: tokens start with "EAA", calls go to
+//    graph.facebook.com/<instagram account id>, which is looked up once. The site polls the account's feed, and every new post becomes a
 // story: the caption gives the names, place and text, the photos (all of a
 // carousel) are copied into the media library, because Instagram's own image
 // links expire.
@@ -14,7 +17,9 @@ import { photoFromBuffer } from './media.js';
 import { STORY_CATEGORIES } from '../src/shared/sections.js';
 
 const GRAPH = (process.env.INSTAGRAM_GRAPH_URL || 'https://graph.instagram.com').replace(/\/+$/, '');
+const FB_GRAPH = (process.env.INSTAGRAM_FB_GRAPH_URL || process.env.INSTAGRAM_GRAPH_URL || 'https://graph.facebook.com').replace(/\/+$/, '');
 const API_VERSION = 'v22.0';
+const isFacebookToken = (token) => /^EAA/.test(String(token || ''));
 const SYNC_EVERY_MS = Math.max(5, Number(process.env.INSTAGRAM_SYNC_MINUTES) || 30) * 60 * 1000;
 const REFRESH_AFTER_MS = 7 * 24 * 3600 * 1000;
 const POSTS_PER_SYNC = 25;
@@ -32,8 +37,8 @@ const tokenOf = (s) => s.token || process.env.INSTAGRAM_ACCESS_TOKEN || '';
 
 /* ----------------------------- Graph API ----------------------------- */
 
-async function graph(pathname, params) {
-  const url = new URL(pathname.startsWith('http') ? pathname : `${GRAPH}${pathname}`);
+async function graph(pathname, params, host = GRAPH) {
+  const url = new URL(pathname.startsWith('http') ? pathname : `${host}${pathname}`);
   for (const [k, v] of Object.entries(params || {})) url.searchParams.set(k, v);
   const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
   const data = await res.json().catch(() => ({}));
@@ -48,19 +53,57 @@ async function graph(pathname, params) {
 
 export const fetchProfile = (token) => graph(`/${API_VERSION}/me`, { fields: 'user_id,username', access_token: token });
 
-async function fetchRecent(token) {
-  const data = await graph(`/${API_VERSION}/me/media`, {
-    fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,children{id,media_type,media_url,thumbnail_url}',
-    limit: String(POSTS_PER_SYNC),
-    access_token: token,
-  });
+// Which Instagram account a token reads: { id, username }.
+async function resolveAccount(token) {
+  if (!isFacebookToken(token)) {
+    const p = await fetchProfile(token);
+    return { id: p.user_id || p.id || 'me', username: p.username || '' };
+  }
+  const fb = (path, params) => graph(`/${API_VERSION}${path}`, { ...params, access_token: token }, FB_GRAPH);
+  // Unified login: the Instagram accounts granted to the token.
+  const errors = [];
+  try {
+    const out = await fb('/me/assigned_instagram_accounts', { fields: 'id,username' });
+    const a = out.data?.[0];
+    if (a?.id) return { id: a.id, username: a.username || '' };
+  } catch (err) {
+    if (err.code === 190) throw err;
+    errors.push(err.message);
+  }
+  // Facebook login: an Instagram account linked to one of the user's Pages.
+  try {
+    const out = await fb('/me/accounts', { fields: 'name,instagram_business_account{id,username}' });
+    const page = out.data?.find((p) => p.instagram_business_account?.id);
+    if (page) return { id: page.instagram_business_account.id, username: page.instagram_business_account.username || '' };
+  } catch (err) {
+    if (err.code === 190) throw err;
+    errors.push(err.message);
+  }
+  throw new Error(`This token works, but no Instagram account is attached to it. When you generate it, choose the Instagram account (Business or Creator) and allow access to it${errors.length ? ` (Meta said: ${errors[0]})` : ''}.`);
+}
+
+async function fetchRecent(token, s) {
+  const fields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,children{id,media_type,media_url,thumbnail_url}';
+  let data;
+  if (isFacebookToken(token)) {
+    if (!s.igUserId) {
+      const a = await resolveAccount(token);
+      s.igUserId = a.id;
+      if (!s.username) s.username = a.username;
+    }
+    data = await graph(`/${API_VERSION}/${s.igUserId}/media`, { fields, limit: String(POSTS_PER_SYNC), access_token: token }, FB_GRAPH);
+  } else {
+    data = await graph(`/${API_VERSION}/me/media`, { fields, limit: String(POSTS_PER_SYNC), access_token: token });
+  }
   return Array.isArray(data.data) ? data.data : [];
 }
 
 // Long-lived tokens can be renewed once they are a day old; each renewal
 // gives another 60 days.
 async function maybeRefreshToken(s) {
-  if (!s.token) return;
+  // Facebook / unified-login tokens are not renewed this way (their lifetime is
+  // set when they are generated); a new one is pasted when it runs out.
+  if (!s.token || isFacebookToken(s.token)) return;
   const last = Date.parse(s.refreshedAt || s.connectedAt || 0);
   if (Date.now() - last < REFRESH_AFTER_MS) return;
   try {
@@ -211,7 +254,7 @@ export function syncInstagram() {
     const created = [];
     let skipped = 0;
     try {
-      const media = await fetchRecent(tokenOf(s));
+      const media = await fetchRecent(tokenOf(s), s);
       // Oldest first, so stories are created in posting order.
       for (const m of media.slice().reverse()) {
         if (s.imported[m.id]) continue;
@@ -248,7 +291,7 @@ export function syncInstagram() {
 // imported (used when connecting with "only new posts").
 export async function markExistingAsSeen() {
   const s = ig();
-  const media = await fetchRecent(tokenOf(s));
+  const media = await fetchRecent(tokenOf(s), s);
   for (const m of media) if (!s.imported[m.id]) s.imported[m.id] = 'skipped';
   await save();
   return media.length;
@@ -279,21 +322,20 @@ export function instagramStatus() {
 }
 
 export async function connectInstagram(token) {
-  token = String(token || '').trim();
-  // "EAA…" tokens come from Facebook Login / Graph API Explorer and only work on
-  // graph.facebook.com; this integration needs an Instagram-login token ("IG…").
-  if (/^EAA/.test(token)) {
-    throw Object.assign(new Error('This is a Facebook token (it starts with "EAA"). Use an Instagram token instead: in your Meta app open Instagram → API setup with Instagram login → Generate access tokens, add the Instagram account and press Generate token. It starts with "IG".'), { status: 400, expose: true });
-  }
-  const profile = await fetchProfile(token).catch((err) => {
+  token = String(token || '').trim().replace(/\s+/g, '');
+  const account = await resolveAccount(token).catch((err) => {
     throw Object.assign(new Error(err.message), { status: 400, expose: true });
   });
   const s = ig();
   s.token = token;
-  s.username = profile.username || '';
+  s.tokenKind = isFacebookToken(token) ? 'facebook' : 'instagram';
+  s.igUserId = isFacebookToken(token) ? account.id : '';
+  s.username = account.username || '';
   s.connectedAt = new Date().toISOString();
   s.refreshedAt = s.connectedAt;
-  s.expiresAt = new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString();
+  // Instagram-login tokens last 60 days and are renewed weekly; the lifetime of
+  // unified-login tokens is chosen when generating them, so it isn't shown.
+  s.expiresAt = isFacebookToken(token) ? '' : new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString();
   s.lastError = '';
   await save();
 }
@@ -313,6 +355,7 @@ export function updateInstagramOptions(b) {
 export function disconnectInstagram() {
   const s = ig();
   delete s.token;
+  s.igUserId = '';
   s.username = '';
   s.expiresAt = '';
   s.lastError = '';

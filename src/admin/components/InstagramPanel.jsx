@@ -147,16 +147,16 @@ function InstagramSettings({ status, onClose, onSaved, onDisconnected }) {
         {needToken && (
           <ol className="list-decimal space-y-1 rounded-md bg-stone-50 p-4 pl-8 text-stone-600">
             <li>In the Instagram app, switch the account to a <b>Business</b> or <b>Creator</b> account (Settings → Account type).</li>
-            <li>At <b>developers.facebook.com</b>, create an app, add the <b>Instagram</b> product and choose “API setup with Instagram login”.</li>
-            <li>Under “Generate access tokens”, add your Instagram account and click <b>Generate token</b>.</li>
-            <li>Paste the token below. The site renews it automatically, so this is a one-time step.</li>
+            <li>At <b>developers.facebook.com</b>, open your app → Use cases → <b>Instagram API</b> → Customize, then “API setup with Unified login” (or “with Instagram login”).</li>
+            <li>Generate an access token for your Instagram account (allow access to that account; choose “never expires” if offered).</li>
+            <li>Paste the token below. Both kinds work: “EAA…” (Unified / Facebook login) or “IGAA…” (Instagram login).</li>
           </ol>
         )}
         <Field
           label={needToken ? 'Access token *' : 'Replace access token'}
           hint={needToken ? 'Stored on the server only; it is never shown again.' : 'Leave empty to keep the current one.'}
         >
-          <textarea className={`${inputCls} font-mono text-xs`} rows={2} value={form.token} onChange={set('token')} placeholder="IGAA…" autoComplete="off" spellCheck={false} />
+          <textarea className={`${inputCls} font-mono text-xs`} rows={2} value={form.token} onChange={set('token')} placeholder="EAA… or IGAA…" autoComplete="off" spellCheck={false} />
         </Field>
         <Group label="Which posts become stories?">
           <Segmented

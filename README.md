@@ -53,8 +53,8 @@ Back up `server/data/` (database + uploaded photos).
 New Instagram posts can become wedding stories automatically (admin → **Stories → Connect Instagram**):
 
 1. Switch the Instagram account to a **Business** or **Creator** account.
-2. At developers.facebook.com create an app, add **Instagram → API setup with Instagram login**, add the account and **Generate token**.
-3. Paste the token in the admin panel. It is stored on the server only and renewed automatically every week (tokens last 60 days).
+2. At developers.facebook.com open the app → **Use cases → Instagram API → Customize → API setup with Unified login** (or **with Instagram login**) and generate an access token for the Instagram account (choose "never expires" if offered).
+3. Paste the token in the admin panel. Both kinds work: `EAA…` (Unified / Facebook login; the Instagram account is found automatically) and `IGAA…` (Instagram login; renewed automatically every week, as these last 60 days). It is stored on the server only.
 
 The server checks every 30 minutes (`INSTAGRAM_SYNC_MINUTES`) and on **Sync now**. Each new post (or only posts with a chosen hashtag) becomes a story: the first line of the caption gives the names (`Anna & Rahul | Kochi` also sets the place, as does a line starting with 📍), the rest is the story text, hashtags are dropped, every photo of a carousel goes into the gallery and Reels use their cover. Photos are copied into the media library (Cloudinary when configured), because Instagram's image links expire. Imported stories arrive as drafts marked **To review** unless "Publish right away" is on, and are edited like any other story. A deleted story is not imported again. `INSTAGRAM_ACCESS_TOKEN` can be used instead of pasting the token.
 
