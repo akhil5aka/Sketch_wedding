@@ -14,7 +14,7 @@ export default function BlogPostPage() {
     <article className="pb-24 pt-36">
       <header className="mx-auto max-w-3xl px-6 text-center">
         <p className="eyebrow">{[formatDate(p.publishedAt), ...(p.tags || [])].filter(Boolean).join(' · ')}</p>
-        <h1 className="mt-5 font-display text-4xl leading-tight md:text-6xl">{p.title}</h1>
+        <h1 className="mt-5 font-display text-3xl leading-tight sm:text-4xl md:text-6xl">{p.title}</h1>
         {p.excerpt && <p className="mt-6 font-display text-xl italic text-ink/70">{p.excerpt}</p>}
       </header>
       {p.cover && (

@@ -36,7 +36,7 @@ export function ReviewStrip({ reviews }) {
         <h2 className="font-display text-4xl uppercase tracking-[0.12em] md:text-5xl">From Our Couples</h2>
         <div className="mx-auto mt-6 h-px w-16 bg-gold" />
       </div>
-      <div className="mx-auto grid max-w-7xl gap-8 md:grid-cols-3">
+      <div className="mx-auto grid max-w-7xl gap-8 md:grid-cols-2 lg:grid-cols-3">
         {reviews.slice(0, 3).map((r) => <ReviewCard key={r.id} review={r} />)}
       </div>
       {reviews.length > 3 && (

@@ -29,7 +29,7 @@ export default function ClientPage() {
       <div className="mx-auto max-w-4xl space-y-6">
         <header className="py-6 text-center">
           <p className="eyebrow mb-3">{b.code} · {b.statusLabel}</p>
-          <h1 className="font-display text-4xl md:text-6xl">{b.title}</h1>
+          <h1 className="font-display text-3xl sm:text-4xl md:text-6xl">{b.title}</h1>
           {b.packageName && <p className="mt-3 font-light text-ink/60">{b.packageName}</p>}
         </header>
 

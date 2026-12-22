@@ -33,7 +33,7 @@ export default function Dashboard({ base }) {
       )}
       {rem?.length > 0 && (
         <Card title={`Today's reminders (${rem.length})`} className="mb-6" actions={<Link to={`${base}/reminders`} className="text-sm text-stone-600 hover:underline">Open with messages →</Link>}>
-          <ul className="grid gap-x-8 text-sm md:grid-cols-2">
+          <ul className="grid grid-cols-1 gap-x-8 text-sm md:grid-cols-2">
             {rem.slice(0, 6).map((r) => (
               <li key={r.id} className="flex items-baseline gap-2 border-b border-stone-100 py-2">
                 <span className={`h-2 w-2 shrink-0 rounded-full ${r.priority === 1 ? 'bg-red-500' : r.priority === 2 ? 'bg-amber-500' : 'bg-stone-300'}`} />
@@ -43,7 +43,7 @@ export default function Dashboard({ base }) {
           </ul>
         </Card>
       )}
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <Card title="Upcoming shoots · 30 days" actions={<Link to={`${base}/calendar`} className="text-sm text-stone-600 hover:underline">Calendar</Link>}>
           <ul className="divide-y divide-stone-100 text-sm">
             {o?.shoots.map((s, i) => (
@@ -80,7 +80,7 @@ export default function Dashboard({ base }) {
       </div>
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Card title="Quick actions">
-          <div className="grid gap-2 text-sm sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
             {[['quotes/new', 'New quotation'], ['bookings/new', 'New booking'], owner ? ['finance', 'Record a payment or expense'] : ['galleries', 'Deliver a photo gallery'], ['tasks', 'Add a task'], ['sections', 'Change website photos'], ['posts/new', 'Write a blog post']].map(([to, l]) => (
               <Link key={to} className="rounded-md border border-stone-200 px-4 py-3 hover:bg-stone-50" to={`${base}/${to}`}>{l} →</Link>
             ))}

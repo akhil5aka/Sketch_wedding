@@ -67,10 +67,10 @@ export default function StoryEditor({ base }) {
           </>
         }
       />
-      <div className="grid gap-6 xl:grid-cols-[1fr_320px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_320px]">
         <div className="space-y-6">
           <Card title="Details">
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Field label="Couple names *"><input className={inputCls} value={form.couple} onChange={set('couple')} placeholder="Anna & Rahul" /></Field>
               <Field label="Headline"><input className={inputCls} value={form.title} onChange={set('title')} placeholder="A monsoon wedding by the backwaters" /></Field>
               <Field label="Wedding date"><input type="date" className={inputCls} value={form.date} onChange={set('date')} /></Field>

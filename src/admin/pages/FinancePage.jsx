@@ -71,10 +71,10 @@ export default function FinancePage({ base }) {
           </Card>
         </>
       )}
-      <div className="grid gap-6 xl:grid-cols-[1fr_360px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_360px]">
         <Card title="Transactions" actions={<><Segmented value={filter} onChange={setFilter} options={[['all', 'All'], ['income', 'Income'], ['expense', 'Expenses']]} /><Button variant="secondary" onClick={exportCsv} disabled={!rows.length}>Export CSV</Button></>}>
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[560px] text-sm">
               <thead className="text-left text-xs uppercase text-stone-500"><tr><th className="py-2">Date</th><th className="py-2">Category</th><th className="py-2">Booking / note</th><th className="py-2 text-right">Amount</th><th /></tr></thead>
               <tbody className="divide-y divide-stone-100">
                 {rows.map((t) => (

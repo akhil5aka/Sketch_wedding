@@ -173,7 +173,7 @@ function InstagramSettings({ status, onClose, onSaved, onDisconnected }) {
             <input className={inputCls} value={form.hashtag} onChange={set('hashtag')} placeholder="#sketchstory" />
           </Field>
         )}
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Field label="Story category">
             <select className={inputCls} value={form.category} onChange={set('category')}>{STORY_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
           </Field>

@@ -11,7 +11,7 @@ function TaskModal({ task, onClose, onSave, onDelete }) {
   const set = (k) => (e) => setT({ ...t, [k]: e?.target ? e.target.value : e });
   return (
     <Modal title={task.id ? 'Edit task' : 'New task'} onClose={onClose} footer={<>{task.id && <Button variant="danger" className="mr-auto" onClick={() => onDelete(task)}>Delete</Button>}<Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={() => onSave(t)}>Save</Button></>}>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Task" className="sm:col-span-2"><input className={inputCls} value={t.title} onChange={set('title')} autoFocus /></Field>
         <Field label="Due date"><input type="date" className={inputCls} value={t.dueDate} onChange={set('dueDate')} /></Field>
         <Field label="Priority"><select className={inputCls} value={t.priority} onChange={set('priority')}><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></Field>
@@ -74,7 +74,7 @@ export default function TasksPage() {
         <select className={`${inputCls} w-auto`} value={quick.priority} onChange={(e) => setQuick({ ...quick, priority: e.target.value })}><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select>
         <Button type="submit">Add</Button>
       </form>
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {ERP.taskStatuses.map((col) => {
           const list = (data || []).filter((t) => t.status === col.id).sort(sortTasks);
           return (

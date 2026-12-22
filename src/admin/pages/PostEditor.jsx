@@ -70,7 +70,7 @@ export default function PostEditor({ base }) {
           </>
         }
       />
-      <div className="grid gap-6 xl:grid-cols-[1fr_320px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_320px]">
         <div className="space-y-6">
           <Card>
             <input className="w-full border-0 bg-transparent p-0 font-display text-3xl focus:outline-none focus:ring-0" placeholder="Post title" value={form.title} onChange={set('title')} />

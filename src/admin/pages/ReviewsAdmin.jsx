@@ -77,7 +77,7 @@ function ReviewModal({ review, onClose, onSave }) {
   return (
     <Modal title={review.id ? 'Edit review' : 'Add review'} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={() => onSave(f)}>Save</Button></>}>
       <div className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Names"><input className={inputCls} value={f.name} onChange={set('name')} placeholder="Anna & Rahul" /></Field>
           <Field label="Rating">
             <select className={inputCls} value={f.rating} onChange={(e) => setF({ ...f, rating: Number(e.target.value) })}>{[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{'★'.repeat(n)}</option>)}</select>

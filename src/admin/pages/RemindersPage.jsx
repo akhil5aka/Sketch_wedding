@@ -41,7 +41,7 @@ export default function RemindersPage({ base }) {
   return (
     <>
       <PageHeader title="Reminders & alerts" subtitle="Who to nudge today, with the message already written: tap WhatsApp or Email, then mark it done. Below: everything clients did on the site." />
-      <div className="grid gap-6 xl:grid-cols-[1.3fr_1fr]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1.3fr_1fr]">
         <Card title={`To do today${rem.data ? ` (${rem.data.length})` : ''}`}>
           {rem.loading && !rem.data && <p className="text-sm text-stone-500">Loading…</p>}
           {rem.data && !rem.data.length && <p className="py-6 text-center text-sm text-stone-500">All caught up. Nothing needs a nudge today. 🎉</p>}
@@ -60,7 +60,7 @@ export default function RemindersPage({ base }) {
                 </div>
                 {r.message && (
                   <div className="mt-2 rounded-md bg-stone-50 p-3 text-sm">
-                    <p className="whitespace-pre-line text-stone-700">{r.message}</p>
+                    <p className="whitespace-pre-line break-words text-stone-700 [overflow-wrap:anywhere]">{r.message}</p>
                     <div className="mt-2 flex flex-wrap gap-2 text-xs">
                       {r.to?.phone && <a className="rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-700" href={waLink(r.to.phone, r.message)} target="_blank" rel="noreferrer">WhatsApp {r.to.name?.split(' ')[0]}</a>}
                       {r.to?.email && <a className="rounded border border-stone-300 bg-white px-2.5 py-1 hover:bg-stone-50" href={mailLink(r.to.email, r.title.replace(/^[^:]+:\s*/, ''), r.message)}>Email</a>}
@@ -88,7 +88,7 @@ export default function RemindersPage({ base }) {
                   {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-amber-500" />}
                   <div className="min-w-0 flex-1">
                     {n.link ? <Link to={`${base}/${n.link}`} onClick={() => open(n)} className={`hover:underline ${n.read ? '' : 'font-medium text-stone-900'}`}>{n.title}</Link> : <span className={n.read ? '' : 'font-medium'}>{n.title}</span>}
-                    {n.body && <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-xs text-stone-500">{n.body}</p>}
+                    {n.body && <p className="mt-0.5 line-clamp-3 whitespace-pre-line break-words text-xs text-stone-500">{n.body}</p>}
                   </div>
                   <span className="shrink-0 text-xs text-stone-400">{ago(n.at)}</span>
                 </div>

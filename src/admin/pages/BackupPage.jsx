@@ -42,7 +42,7 @@ export default function BackupPage() {
   return (
     <>
       <PageHeader title="Backup" subtitle="Everything (bookings, quotes, payments, clients, stories, posts, settings) in one file. Photos themselves live in your photo storage (Cloudinary or the server's uploads folder) and aren't in the file." />
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card title="Automatic backups">
           {data && (
             <div className="space-y-2 text-sm">

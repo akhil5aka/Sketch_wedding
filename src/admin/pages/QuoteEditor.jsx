@@ -140,10 +140,10 @@ export default function QuoteEditor({ base }) {
           </>
         }
       />
-      <div className="grid gap-6 xl:grid-cols-[1fr_320px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_320px]">
         <div className="space-y-6">
           <Card title="Client">
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {['name', 'phone', 'email', 'address'].map((k) => (
                 <Field key={k} label={{ name: 'Client name', phone: 'Phone', email: 'Email', address: 'Address' }[k]}>
                   <input className={inputCls} value={form.client[k]} onChange={(e) => set({ client: { ...form.client, [k]: e.target.value } })} />
@@ -168,10 +168,10 @@ export default function QuoteEditor({ base }) {
             <div className="space-y-2">
               <div className="hidden grid-cols-[1fr_70px_120px_120px_32px] gap-2 text-xs font-medium uppercase text-stone-500 sm:grid"><span>Description</span><span>Qty</span><span>Rate</span><span className="text-right">Amount</span><span /></div>
               {form.items.map((i) => (
-                <div key={i.id} className="grid gap-2 sm:grid-cols-[1fr_70px_120px_120px_32px]">
-                  <input className={cell} value={i.description} placeholder="Service / item" onChange={(e) => setItem(i.id, { description: e.target.value })} />
-                  <input className={cell} type="number" min="0" step="any" value={i.qty} onChange={(e) => setItem(i.id, { qty: e.target.value })} />
-                  <input className={cell} type="number" min="0" step="any" value={i.rate} onChange={(e) => setItem(i.id, { rate: e.target.value })} />
+                <div key={i.id} className="grid grid-cols-[64px_minmax(0,1fr)_auto_28px] items-center gap-2 border-b border-stone-100 pb-3 sm:grid-cols-[1fr_70px_120px_120px_32px] sm:border-0 sm:pb-0">
+                  <input className={`${cell} col-span-4 sm:col-span-1`} aria-label="Description" value={i.description} placeholder="Service / item" onChange={(e) => setItem(i.id, { description: e.target.value })} />
+                  <input className={cell} type="number" min="0" step="any" aria-label="Quantity" placeholder="Qty" value={i.qty} onChange={(e) => setItem(i.id, { qty: e.target.value })} />
+                  <input className={cell} type="number" min="0" step="any" aria-label="Rate" placeholder="Rate" value={i.rate} onChange={(e) => setItem(i.id, { rate: e.target.value })} />
                   <span className="self-center text-right text-sm tabular-nums">{money((Number(i.qty) || 0) * (Number(i.rate) || 0))}</span>
                   <button className="text-stone-400 hover:text-red-700" onClick={() => set({ items: form.items.filter((x) => x.id !== i.id) })} aria-label="Remove item">✕</button>
                 </div>

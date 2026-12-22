@@ -29,7 +29,7 @@ export default function HeroSlider({ items = [], title, subtitle, height = 'h-sc
       {video && <YouTubeBackground videoId={video.youtubeId} className="!bg-transparent" />}
       <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/10 to-black/50" />
       <div className="relative flex h-full flex-col items-center justify-center px-6 text-center text-white">
-        <h1 className="font-display text-5xl uppercase tracking-[0.18em] md:text-7xl lg:text-8xl fade-in">{title}</h1>
+        <h1 className="font-display text-4xl uppercase tracking-[0.14em] sm:text-5xl sm:tracking-[0.18em] md:text-7xl lg:text-8xl fade-in">{title}</h1>
         <p key={i} className="mt-6 font-display text-xl italic md:text-2xl fade-in">{current?.caption || subtitle}</p>
       </div>
       {n > 1 && !video && (

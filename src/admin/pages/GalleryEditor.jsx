@@ -79,7 +79,7 @@ export default function GalleryEditor({ base }) {
         actions={<><Button variant="danger" onClick={remove}>Delete</Button><Button onClick={() => fileRef.current?.click()} disabled={!!progress}>{progress ? `Uploading ${progress.done}/${progress.total}…` : '+ Upload photos'}</Button></>}
       />
       <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { uploadFiles(e.target.files); e.target.value = ''; }} />
-      <div className="grid gap-6 xl:grid-cols-[1fr_340px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_340px]">
         <div className="space-y-6">
           {g.favouritesSubmittedAt && (
             <Card title={`♥ The couple's selection: ${g.favourites.length} photos`} actions={<a href={`/api/admin/galleries/${id}/favourites.txt`}><Button variant="secondary">Download file list</Button></a>}>

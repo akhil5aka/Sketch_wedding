@@ -32,7 +32,7 @@ export const inputCls =
 
 export function Card({ title, actions, children, className = '' }) {
   return (
-    <section className={`rounded-lg border border-stone-200 bg-white ${className}`}>
+    <section className={`min-w-0 rounded-lg border border-stone-200 bg-white ${className}`}>
       {(title || actions) && (
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-3.5">
           <h2 className="font-sans text-sm font-semibold text-stone-900">{title}</h2>

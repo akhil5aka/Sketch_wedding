@@ -22,7 +22,7 @@ export default function MyWorkPage() {
   return (
     <>
       <PageHeader title={`Hi ${data.name}`} subtitle="Your shoots, edits and tasks. Update the status as you go; the studio sees it straight away." />
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <Card title={`Upcoming shoots (${data.shoots.length})`}>
           <ul className="divide-y divide-stone-100 text-sm">
             {data.shoots.map((s) => (

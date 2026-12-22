@@ -66,7 +66,7 @@ export default function PlacementEditor({ value, onChange, kind = 'gallery', max
       </div>
 
       {items.length > 0 && (
-        <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_340px]">
           <div className="grid content-start grid-cols-3 gap-2 sm:grid-cols-5 xl:grid-cols-6">
             {items.map((it, i) => (
               <div

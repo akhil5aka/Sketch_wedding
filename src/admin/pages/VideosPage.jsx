@@ -76,12 +76,12 @@ export default function VideosPage() {
 
       <div className="space-y-3">
         {list.map((v, i) => (
-          <div key={v.id} className="grid gap-4 rounded-lg border border-stone-200 bg-white p-4 md:grid-cols-[220px_1fr_auto]">
+          <div key={v.id} className="grid grid-cols-1 gap-4 rounded-lg border border-stone-200 bg-white p-4 md:grid-cols-[220px_1fr_auto]">
             <button type="button" className="relative aspect-video overflow-hidden rounded bg-stone-900" onClick={() => setPreview(preview === v.id ? null : v.id)} title="Preview autoplay">
               {preview === v.id ? <YouTubeBackground videoId={v.youtubeId} /> : <img src={thumb(v.youtubeId)} alt="" className="h-full w-full object-cover" />}
               <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1.5 text-[10px] text-white">{preview === v.id ? 'stop preview' : '▶ preview'}</span>
             </button>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Field label="Title" className="sm:col-span-2">
                 <input className={inputCls} value={v.title} placeholder="(fetched from YouTube on save)" onChange={(e) => update(v.id, { title: e.target.value })} />
               </Field>

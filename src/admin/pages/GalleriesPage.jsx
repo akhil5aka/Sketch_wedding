@@ -27,7 +27,7 @@ export default function GalleriesPage({ base }) {
         actions={<Button onClick={() => setCreating(true)}>+ New gallery</Button>}
       />
       {loading && !data && <p className="text-sm text-stone-500">Loading…</p>}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {data?.map((g) => (
           <Link key={g.id} to={`${base}/galleries/${g.id}`} className="overflow-hidden rounded-lg border border-stone-200 bg-white hover:border-stone-400">
             <div className="aspect-[3/2] bg-stone-100">{g.cover && <img src={g.cover.url} alt="" className="h-full w-full object-cover" loading="lazy" />}</div>

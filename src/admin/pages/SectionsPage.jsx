@@ -46,7 +46,7 @@ export default function SectionsPage() {
   return (
     <>
       <PageHeader title="Site photos & layout" subtitle="Choose which photos appear where on the website, in what order, and how each one is sized, aligned and cropped." />
-      <div className="grid gap-6 lg:grid-cols-[240px_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[240px_1fr]">
         <nav className="space-y-1">
           {Object.entries(SECTIONS).map(([k, s]) => (
             <button

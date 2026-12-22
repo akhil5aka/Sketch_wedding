@@ -21,7 +21,7 @@ export default function LocationPage() {
       <section className="px-6 pb-20 pt-40">
         <div className="mx-auto max-w-3xl text-center">
           <p className="eyebrow mb-4">{data.name}</p>
-          <h1 className="font-display text-4xl uppercase tracking-[0.12em] md:text-5xl">Wedding Photographer in {data.name}</h1>
+          <h1 className="font-display text-[1.7rem] uppercase leading-tight tracking-[0.08em] sm:text-4xl sm:tracking-[0.12em] md:text-5xl">Wedding Photographer in {data.name}</h1>
           <div className="mx-auto mt-6 h-px w-16 bg-gold" />
           <div className="mt-8 space-y-4 text-lg font-light leading-relaxed text-ink/75">
             {textBlocks(intro).map((b, i) => (b.type === 'h' ? <h2 key={i} className="pt-4 font-display text-2xl text-ink">{b.text}</h2> : <p key={i}>{b.text}</p>))}

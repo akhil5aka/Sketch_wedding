@@ -27,7 +27,7 @@ export default function FilmsPage() {
         <div className="absolute inset-0 bg-black/45" />
         <div className="relative px-6">
           <p className="eyebrow mb-5 !text-gold-light">True to life films</p>
-          <h1 className="font-display text-5xl uppercase tracking-[0.15em] md:text-7xl">Wedding Films</h1>
+          <h1 className="font-display text-4xl uppercase tracking-[0.12em] sm:text-5xl sm:tracking-[0.15em] md:text-7xl">Wedding Films</h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg font-light text-white/85">Every wedding is a cinematic journey. Hover to preview, click to watch with sound.</p>
         </div>
       </section>

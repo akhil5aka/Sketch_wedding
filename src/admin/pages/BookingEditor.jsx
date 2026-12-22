@@ -126,10 +126,10 @@ export default function BookingEditor({ base }) {
           </>
         }
       />
-      <div className="grid gap-6 xl:grid-cols-[1fr_340px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_340px]">
         <div className="space-y-6">
           <Card title="Client & package">
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Field label="Booking name"><input className={inputCls} value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="Anna & Rahul Wedding" /></Field>
               <Field label="Status">
                 <select className={inputCls} value={form.status} onChange={(e) => set({ status: e.target.value })}>{ERP.bookingStatuses.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select>
@@ -152,7 +152,7 @@ export default function BookingEditor({ base }) {
           <Card title="Event dates" actions={<Button variant="secondary" onClick={() => set({ events: [...form.events, { id: uid(), name: '', date: '', time: '', venue: '', crew: '' }] })}>+ Add event</Button>}>
             <div className="space-y-2">
               {form.events.map((e) => (
-                <div key={e.id} className="grid gap-2 sm:grid-cols-[1.1fr_1fr_0.7fr_1.4fr_1.1fr_auto]">
+                <div key={e.id} className="grid grid-cols-1 gap-2 sm:grid-cols-[1.1fr_1fr_0.7fr_1.4fr_1.1fr_auto]">
                   <input className={cell} list="event-names" placeholder="Event" value={e.name} onChange={(x) => rowSet('events', e.id, { name: x.target.value })} />
                   <input type="date" className={cell} value={e.date} onChange={(x) => rowSet('events', e.id, { date: x.target.value })} />
                   <input type="time" className={cell} value={e.time} onChange={(x) => rowSet('events', e.id, { time: x.target.value })} />

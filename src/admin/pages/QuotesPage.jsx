@@ -12,9 +12,9 @@ export default function QuotesPage({ base }) {
     <>
       <PageHeader title="Quotations" subtitle={`Price quotes for clients. Download as PDF, and convert accepted quotes into bookings.${sentTotal ? ` Awaiting reply: ${money(sentTotal)}.` : ''}`} actions={<Link to={`${base}/quotes/new`}><Button>+ New quotation</Button></Link>} />
       <div className="overflow-x-auto rounded-lg border border-stone-200 bg-white">
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[640px] text-sm">
           <thead className="border-b border-stone-200 bg-stone-50 text-left text-xs uppercase tracking-wide text-stone-500">
-            <tr><th className="px-4 py-2.5">Number</th><th className="px-4 py-2.5">Client</th><th className="px-4 py-2.5">Issued</th><th className="px-4 py-2.5">Valid until</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5 text-right">Total</th><th className="px-4 py-2.5" /></tr>
+            <tr><th className="px-4 py-2.5 whitespace-nowrap">Number</th><th className="px-4 py-2.5">Client</th><th className="px-4 py-2.5">Issued</th><th className="px-4 py-2.5">Valid until</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5 text-right">Total</th><th className="px-4 py-2.5" /></tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
             {rows.map((q) => (

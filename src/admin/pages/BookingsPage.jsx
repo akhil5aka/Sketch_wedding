@@ -23,9 +23,9 @@ export default function BookingsPage({ base }) {
         <input className={`${inputCls} max-w-xs`} placeholder="Search name, phone, code…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       <div className="overflow-x-auto rounded-lg border border-stone-200 bg-white">
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[760px] text-sm">
           <thead className="border-b border-stone-200 bg-stone-50 text-left text-xs uppercase tracking-wide text-stone-500">
-            <tr><th className="px-4 py-2.5">Booking</th><th className="px-4 py-2.5">Event date</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5 text-right">Amount</th><th className="px-4 py-2.5 text-right">Balance due</th><th className="px-4 py-2.5 text-right">Open deliverables</th></tr>
+            <tr><th className="min-w-[200px] px-4 py-2.5">Booking</th><th className="px-4 py-2.5">Event date</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5 text-right">Amount</th><th className="px-4 py-2.5 text-right">Balance due</th><th className="px-4 py-2.5 text-right">Open deliverables</th></tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
             {rows.map((b) => (

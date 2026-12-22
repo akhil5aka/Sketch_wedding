@@ -61,7 +61,7 @@ export default function CalendarPage({ base }) {
   return (
     <>
       <PageHeader title="Calendar" subtitle="Shoots, delivery deadlines, task due dates, quotation expiry and your own appointments, all in one place." />
-      <div className="grid gap-6 xl:grid-cols-[1fr_320px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_320px]">
         <Card
           title={label}
           actions={<><Button variant="secondary" onClick={() => shift(-1)} aria-label="Previous month">‹</Button><Button variant="secondary" onClick={() => { setMonth(ym(t0)); setDay(t0); }}>Today</Button><Button variant="secondary" onClick={() => shift(1)} aria-label="Next month">›</Button></>}

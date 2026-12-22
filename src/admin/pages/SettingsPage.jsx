@@ -85,7 +85,7 @@ export default function SettingsPage() {
       <div className="space-y-6">
         <Integrations />
         <Card title="Logo">
-          <div className="grid gap-6 md:grid-cols-[260px_1fr]">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-[260px_1fr]">
             <PhotoField label="Studio logo" value={form.logoId || null} aspect="3/1" contain onChange={(id) => setForm({ ...form, logoId: id || '' })} />
             <div className="space-y-2 text-sm text-stone-600">
               <p>Shown at the top of every quotation (downloaded PDF and print view) and in the admin sidebar. Upload it in the picker, then press <strong>Save</strong>.</p>
@@ -99,7 +99,7 @@ export default function SettingsPage() {
         {GROUPS.map(([title, fields]) => (
           <Card key={title} title={title}>
             {title.startsWith('Search') && <GooglePreview form={form} />}
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {fields.map(([k, label, type]) => (
                 <Field key={k} label={label} className={type ? 'md:col-span-2' : ''} hint={LIMITS[k] ? `${(form[k] || '').length} / ${LIMITS[k]} characters` : undefined}>
                   {type ? (

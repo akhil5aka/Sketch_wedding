@@ -45,7 +45,7 @@ export default function TeamPage() {
   return (
     <>
       <PageHeader title="Team" subtitle={`Give editors and second shooters their own login. Assign work to them by typing their name (e.g. “${data?.users[0]?.name || 'Ravi'}”) in a deliverable's “Assigned to”, a task's assignee or a shoot's crew. You sign in as “${data?.owner || 'admin'}” with full access.`} />
-      <div className="grid gap-6 xl:grid-cols-[1fr_360px]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_360px]">
         <Card title="People">
           {!data?.users.length && <p className="py-6 text-center text-sm text-stone-500">Nobody else yet.</p>}
           <ul className="divide-y divide-stone-100">

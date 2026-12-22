@@ -19,7 +19,7 @@ export default function StoryPage() {
         <div className="absolute inset-0 bg-black/40" />
         <div className="relative px-6 fade-in">
           <p className="eyebrow mb-6 !text-white/80">{[s.category, s.location].filter(Boolean).join(' · ')}</p>
-          <h1 className="font-display text-5xl uppercase tracking-[0.15em] md:text-7xl">{s.couple}</h1>
+          <h1 className="font-display text-4xl uppercase tracking-[0.12em] sm:text-5xl sm:tracking-[0.15em] md:text-7xl">{s.couple}</h1>
           {s.date && <p className="mt-6 font-display text-xl italic">{formatDate(s.date)}</p>}
           <a href="#gallery" className="btn-outline mt-12 hover:bg-white hover:text-ink">View the story</a>
         </div>

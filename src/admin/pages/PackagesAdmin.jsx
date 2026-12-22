@@ -50,7 +50,7 @@ export default function PackagesAdmin() {
         actions={<><a href="/packages" target="_blank" rel="noreferrer"><Button variant="ghost">View page ↗</Button></a><Button onClick={() => setEdit(BLANK)}>+ New package</Button></>}
       />
       {loading && !data && <p className="text-sm text-stone-500">Loading…</p>}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {data?.map((p, i) => (
           <div key={p.id} className="flex flex-col overflow-hidden rounded-lg border border-stone-200 bg-white">
             {p.cover && <img src={p.cover.url} alt="" className="aspect-[3/2] w-full object-cover" />}
@@ -85,9 +85,9 @@ function PackageModal({ pkg, onClose, onSave, money }) {
   const total = f.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.rate) || 0), 0);
   return (
     <Modal wide title={pkg.id ? `Edit ${pkg.name}` : 'New package'} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={() => onSave(f)}>Save</Button></>}>
-      <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_280px]">
         <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Name"><input className={inputCls} value={f.name} onChange={set('name')} placeholder="Signature" /></Field>
             <Field label="Price shown" hint={`Leave empty to show “From ${money(total)}”.`}><input className={inputCls} value={f.priceLabel} onChange={set('priceLabel')} placeholder="From ₹1,50,000" /></Field>
           </div>

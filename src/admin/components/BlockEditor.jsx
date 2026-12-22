@@ -83,7 +83,7 @@ export default function BlockEditor({ value, onChange }) {
                   </div>
                 )}
                 {b.type === 'image' && byId[b.item.photoId] && (
-                  <div className="grid gap-4 md:grid-cols-[1fr_1fr]">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-[1fr_1fr]">
                     <PlacementInspector
                       kind="block"
                       item={{ ...b.item, photo: byId[b.item.photoId] }}

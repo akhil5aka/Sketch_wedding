@@ -115,7 +115,7 @@ function Gallery({ token, g, gkey }) {
         {g.cover && <Photo photo={g.cover} eager className="absolute inset-0 h-full w-full object-cover opacity-60" />}
         <div className="relative">
           <p className="eyebrow mb-4 !text-gold-light">{g.business.name}</p>
-          <h1 className="font-display text-5xl md:text-7xl">{g.title}</h1>
+          <h1 className="font-display text-4xl sm:text-5xl md:text-7xl">{g.title}</h1>
           <p className="mt-4 text-sm uppercase tracking-[0.25em] text-white/70">{g.photos.length} photograph{g.photos.length === 1 ? '' : 's'}{g.expiresAt && ` · available until ${fmtDate(g.expiresAt)}`}</p>
         </div>
       </header>

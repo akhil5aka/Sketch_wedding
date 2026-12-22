@@ -96,7 +96,8 @@ function SourcesReport() {
       className="mb-6"
       actions={<select className="rounded border border-stone-300 px-2 py-1 text-sm" value={year} onChange={(e) => setYear(Number(e.target.value))}>{[0, 1, 2].map((n) => new Date().getFullYear() - n).map((y) => <option key={y}>{y}</option>)}</select>}
     >
-      <table className="w-full text-sm">
+      <div className="-mx-5 overflow-x-auto px-5">
+      <table className="w-full min-w-[520px] text-sm">
         <thead><tr className="text-left text-xs uppercase text-stone-500"><th className="pb-2 font-medium">Source</th><th className="pb-2 font-medium">Enquiries</th><th className="pb-2 text-right font-medium">Bookings</th><th className="pb-2 text-right font-medium">Conversion</th><th className="pb-2 text-right font-medium">Booked value</th></tr></thead>
         <tbody className="divide-y divide-stone-100">
           {data.rows.map((r) => (
@@ -110,6 +111,7 @@ function SourcesReport() {
           ))}
         </tbody>
       </table>
+      </div>
       <p className="mt-3 text-xs text-stone-500">From the “How did you hear about us?” answer on the form, or detected from the link they came from (e.g. Instagram, Google). Tip: put <code>?utm_source=instagram</code> on your Instagram bio link. Bookings you add by hand count under the source you pick on the booking.</p>
     </Card>
   );

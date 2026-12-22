@@ -19,7 +19,7 @@ export default function PackagesPage() {
     <>
       <section className="px-6 pb-24 pt-40">
         <SectionTitle eyebrow="Packages" title="Collections">{s.packagesIntro}</SectionTitle>
-        <div className={`mx-auto grid max-w-7xl gap-8 ${data.length >= 3 ? 'lg:grid-cols-3' : data.length === 2 ? 'md:grid-cols-2 max-w-5xl' : 'max-w-xl'}`}>
+        <div className={`mx-auto grid max-w-7xl gap-8 ${data.length >= 3 ? 'md:grid-cols-2 lg:grid-cols-3' : data.length === 2 ? 'md:grid-cols-2 max-w-5xl' : 'max-w-xl'}`}>
           {data.map((p) => (
             <article key={p.id} className={`flex flex-col bg-white ${p.featured ? 'ring-1 ring-gold' : 'shadow-[0_1px_0_rgba(0,0,0,0.05)]'}`}>
               {p.cover && <div className="aspect-[4/3] overflow-hidden"><Photo photo={p.cover} className="h-full w-full object-cover" sizes="(min-width:1024px) 33vw, 100vw" /></div>}

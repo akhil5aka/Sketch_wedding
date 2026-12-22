@@ -15,7 +15,7 @@ export default function StoriesAdmin({ base }) {
       />
       <InstagramPanel onImported={reload} />
       {loading && !data && <p className="text-sm text-stone-500">Loading…</p>}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {data?.map((s) => (
           <Link key={s.id} to={`${base}/stories/${s.id}`} className="overflow-hidden rounded-lg border border-stone-200 bg-white hover:border-stone-400">
             <div className="aspect-[3/2] bg-stone-100">{s.cover && <img src={s.cover.url} alt="" className="h-full w-full object-cover" />}</div>

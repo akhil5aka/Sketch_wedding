@@ -159,6 +159,10 @@ function Shell({ user, basePath, menu, setMenu, logout }) {
     <ToastProvider>
       <AdminDataProvider enabled={!team}>
         <div className="min-h-screen bg-stone-100 font-sans text-stone-900 lg:flex">
+          <div className="sticky top-0 z-30 flex items-center justify-between border-b border-stone-200 bg-white px-4 py-3 lg:hidden">
+            <span className="font-display uppercase tracking-[0.2em]">Studio</span>
+            <Button variant="secondary" onClick={() => setMenu(!menu)} aria-expanded={menu}>{menu ? 'Close' : 'Menu'}</Button>
+          </div>
           <aside className={`${menu ? 'block' : 'hidden'} border-r border-stone-200 bg-white lg:sticky lg:top-0 lg:block lg:h-screen lg:w-60 lg:shrink-0 lg:overflow-y-auto`}>
             <div className="hidden px-5 py-5 lg:block">
               <p className="text-xs font-medium uppercase tracking-widest text-stone-400">Studio</p>
@@ -189,10 +193,6 @@ function Shell({ user, basePath, menu, setMenu, logout }) {
             </div>
           </aside>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between border-b border-stone-200 bg-white px-4 py-3 lg:hidden">
-              <span className="font-display uppercase tracking-[0.2em]">Studio</span>
-              <Button variant="secondary" onClick={() => setMenu(!menu)}>{menu ? 'Close' : 'Menu'}</Button>
-            </div>
             <main className="mx-auto max-w-7xl p-4 md:p-8">
               {team ? (
                 <Routes>
