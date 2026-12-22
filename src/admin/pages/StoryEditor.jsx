@@ -94,6 +94,15 @@ export default function StoryEditor({ base }) {
         <div className="space-y-6">
           <Card title="Publishing">
             <Toggle checked={form.published} onChange={set('published')} label={form.published ? 'Published (visible on site)' : 'Draft (hidden)'} />
+            {form.instagram && (
+              <p className="mt-4 border-t border-stone-100 pt-4 text-sm text-stone-600">
+                Imported from Instagram{form.instagram.postedAt && ` (posted ${new Date(form.instagram.postedAt).toLocaleDateString()})`}.
+                {' '}Check the names, place and text, then publish.
+                {form.instagram.permalink && (
+                  <a href={form.instagram.permalink} target="_blank" rel="noreferrer" className="mt-1 block text-sky-700 hover:underline">View the post on Instagram ↗</a>
+                )}
+              </p>
+            )}
           </Card>
           <Card title="Images">
             <div className="space-y-5">

@@ -12,6 +12,7 @@ import { applySeo } from './html.js';
 import { erpRouter } from './erp.js';
 import { cloudinaryEnabled, cloudinaryUpload, cloudinaryDelete } from './cloudinary.js';
 import { login, logout, me, requireAdmin } from './auth.js';
+import { syncInstagram, instagramStatus, connectInstagram, updateInstagramOptions, disconnectInstagram, markExistingAsSeen, startInstagramSync } from './instagram.js';
 import { SECTIONS, SIZES, ALIGNS, FITS, orientationOf, STORY_CATEGORIES } from '../src/shared/sections.js';
 
 const PROD = process.env.NODE_ENV === 'production';
@@ -121,6 +122,7 @@ const storySummary = (s) => ({
   category: s.category, excerpt: s.excerpt, published: s.published,
   cover: photoOut(photoById(s.coverId)) || resolve(s.gallery)[0]?.photo || null,
   photoCount: s.gallery.length,
+  fromInstagram: Boolean(s.instagram),
 });
 const postSummary = (p) => ({
   id: p.id, slug: p.slug, title: p.title, excerpt: p.excerpt, tags: p.tags, published: p.published,
@@ -494,6 +496,26 @@ admin.delete('/stories/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+// --- Instagram → stories
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+admin.get('/instagram', (_req, res) => res.json(instagramStatus()));
+admin.put('/instagram', wrap(async (req, res) => {
+  const b = req.body || {};
+  const token = str(b.token, 2000).replace(/\s+/g, '');
+  if (token) await connectInstagram(token);
+  await updateInstagramOptions(b);
+  if (token && b.onlyNew === true) await markExistingAsSeen();
+  res.json(instagramStatus());
+}));
+admin.post('/instagram/sync', wrap(async (_req, res) => {
+  const out = await syncInstagram();
+  res.json({ ...out, status: instagramStatus() });
+}));
+admin.delete('/instagram', wrap(async (_req, res) => {
+  await disconnectInstagram();
+  res.json(instagramStatus());
+}));
+
 // --- posts
 function applyPost(p, b) {
   const d = db();
@@ -654,6 +676,7 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ error: status === 413 ? 'That file is too large (max 30 MB).' : err.expose ? err.message : 'Server error' });
 });
 
+startInstagramSync(ready);
 if (!VERCEL) app.listen(PORT, () => console.log(`[server] http://localhost:${PORT}${PROD ? '' : '  (API for the Vite dev server)'}`));
 
 export default app;
