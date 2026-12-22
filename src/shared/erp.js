@@ -39,3 +39,21 @@ export const ERP = {
   expenseCategories: ['Second shooter / crew', 'Editing', 'Travel', 'Stay & food', 'Equipment', 'Albums & printing', 'Software', 'Marketing', 'Rent & utilities', 'Other'],
   paymentMethods: ['UPI', 'Bank transfer', 'Cash', 'Card', 'Cheque'],
 };
+
+// "How did you hear about us?" options on the enquiry form.
+export const LEAD_SOURCES = ['Instagram', 'Google search', 'Facebook', 'YouTube', 'Friend or family', 'Wedding planner / venue', 'Saw your work at a wedding', 'Other'];
+
+// The channel an enquiry came from: what the couple picked, else the
+// campaign tag (?utm_source=…) or the site that linked to us.
+export function channelOf(e) {
+  if (e?.source && LEAD_SOURCES.includes(e.source)) return e.source;
+  const hint = `${e?.utm?.source || ''} ${e?.referrer || ''}`.toLowerCase();
+  if (/instagram|\big\b/.test(hint)) return 'Instagram';
+  if (/google/.test(hint)) return 'Google search';
+  if (/facebook|\bfb\b/.test(hint)) return 'Facebook';
+  if (/youtube/.test(hint)) return 'YouTube';
+  if (/bing|duckduckgo|yahoo/.test(hint)) return 'Other search';
+  if (e?.utm?.source) return e.utm.source.slice(0, 40);
+  if (e?.referrer) return e.referrer.slice(0, 40);
+  return 'Not recorded';
+}

@@ -21,14 +21,14 @@ function sign(params) {
   return crypto.createHash('sha1').update(base + parsed.secret).digest('hex');
 }
 
-async function call(action, params, file) {
+async function call(action, params, file, resource = 'image') {
   const signed = { ...params, timestamp: Math.floor(Date.now() / 1000) };
   const form = new FormData();
   for (const [k, v] of Object.entries(signed)) form.append(k, String(v));
   form.append('api_key', parsed.key);
   form.append('signature', sign(signed));
   if (file) form.append('file', new Blob([file.buffer], { type: file.mimetype }), file.originalname);
-  const res = await fetch(`https://api.cloudinary.com/v1_1/${parsed.cloud}/image/${action}`, { method: 'POST', body: form });
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${parsed.cloud}/${resource}/${action}`, { method: 'POST', body: form });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error?.message || `Cloudinary ${action} failed (${res.status})`);
   return data;
@@ -41,3 +41,7 @@ export async function cloudinaryUpload(file) {
 }
 
 export const cloudinaryDelete = (publicId) => call('destroy', { public_id: publicId });
+
+// A private (signed-URL only) raw file, overwritten on each upload with the same name.
+export const cloudinaryUploadRaw = (buffer, name) =>
+  call('upload', { folder: `${FOLDER}/backups`, public_id: name, type: 'authenticated', overwrite: 'true' }, { buffer, mimetype: 'application/json', originalname: name }, 'raw');

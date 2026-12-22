@@ -52,6 +52,13 @@ export const DEFAULT_SETTINGS = {
   businessAddress: 'Kochi, Kerala, India',
   defaultTaxRate: '18',
   bankDetails: '',
+  // Client payments (client page): UPI QR / app link, and the advance asked for.
+  upiId: '',
+  upiName: '',
+  advancePercent: '50',
+  // Enquiry form date check: a date is "booked" once this many shoots fall on it.
+  maxShootsPerDay: '1',
+  packagesIntro: 'Every wedding is different, so every package can be tailored. These are our most-loved collections: get in touch for a quote made for your day.',
   quoteTerms:
     '50% advance to confirm the booking; balance before delivery.\nTravel and stay outside Kochi are charged separately.\nEdited photos are delivered within 30 days and films within 60 days of the event.',
 };

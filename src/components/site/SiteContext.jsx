@@ -5,7 +5,7 @@ const SiteContext = createContext({ settings: {}, sections: {}, loading: true })
 
 export function SiteProvider({ children }) {
   const { data, loading, error } = useApi('/site');
-  const value = { settings: data?.settings || {}, sections: data?.sections || {}, loading, error };
+  const value = { settings: data?.settings || {}, sections: data?.sections || {}, hasPackages: Boolean(data?.hasPackages), hasReviews: Boolean(data?.hasReviews), locations: data?.locations || [], loading, error };
   return <SiteContext.Provider value={value}>{children}</SiteContext.Provider>;
 }
 

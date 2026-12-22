@@ -72,6 +72,54 @@ The server checks every 30 minutes (`INSTAGRAM_SYNC_MINUTES`) and on **Sync now*
 
 Business details printed on quotations (legal name, GSTIN, address, bank/UPI details, default GST %, default terms) are under **Site text, contact & SEO**.
 
+## Client pages, galleries & payments
+
+Every couple gets private links (unguessable, not indexed by search engines), ready to send with one tap on WhatsApp or by email:
+
+| Link | |
+|---|---|
+| `/q/…` quotation | The couple opens the quote (you get an alert when they do), downloads the PDF and taps **Accept & book**, which creates the booking with standard deliverables, or **Not for us** with a reason. |
+| `/client/…` booking page | Event dates, progress of every deliverable, their galleries, what is paid and still due, paying (below), invoice / quotation / receipt PDFs, and a review form after delivery. |
+| `/gallery/…` photo gallery | Optional password, expiry date and download switch. Couples heart their favourites for the album (with an optional limit) and send the selection; you get the list as text (file names) to copy into Lightroom. Downloads come as ZIPs of up to 100 photos. |
+
+**Payments.** Set your UPI ID in **Settings → Client payments**: the booking page then shows a UPI QR code (or an "open your UPI app" button on phones) for the advance (Advance %) or the balance. The couple taps **I've paid**, you check your bank app and press **Confirm received** in Finance; the payment is recorded and the receipt (RCPT-2026-001) appears on their page. With `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` set they can also pay by card or net banking and it is recorded automatically. Invoices (INV-2026-001) are generated from the booking.
+
+**Availability.** The enquiry form checks the chosen date against your bookings (**Shoots you can take on one day**) and tells the couple straight away if it is taken.
+
+## Reminders, alerts & email
+
+**Reminders & alerts** lists, each day, who to nudge with the message already written (WhatsApp or email): advance or balance due, shoots today/tomorrow (also to the crew), deliveries due, review requests after delivery, quotes about to expire or not answered. Alerts show everything clients did on the site. With `SMTP_URL` set (e.g. a Gmail app password: `smtps://you%40gmail.com:APP_PASSWORD@smtp.gmail.com:465`) alerts are also emailed to `NOTIFY_EMAIL` (or the site email), with a morning summary at 8 am (`TZ_STUDIO`, default Asia/Kolkata).
+
+## Team accounts
+
+**Admin → Team** adds people with their own login:
+
+| Role | Can |
+|---|---|
+| Owner (`ADMIN_USER`) | Everything. |
+| Manager | Everything except money (finance, payments, sources), team, backup and Instagram. |
+| Team | Only **My work**: the shoots they are crew on, deliverables and tasks assigned to them (by name), with status updates. |
+
+Deactivating someone or changing their password signs them out everywhere.
+
+## Backup
+
+**Admin → Backup** downloads everything as one JSON file and restores it (team logins and the Instagram connection are kept). A backup is also made every day: on the server disk (last 14) and, with Cloudinary, as a private file per weekday; with email set up, a copy is emailed on Mondays. Photos themselves stay in Cloudinary / the uploads folder.
+
+## Packages, reviews & location pages
+
+- **Packages** (`/packages`, shown in the menu once one is published): name, tagline, highlights, priced items ("From ₹…"), cover photo, "Most loved". "Get a quote" pre-fills the enquiry form, and packages can be added to a quotation in one click.
+- **Reviews** (`/reviews`, and on the home page): add your own or approve the ones couples leave on their booking page; stars, featured, per-location.
+- **Location pages** (`/wedding-photographer/kochi` …) are created automatically from the places of your published stories, with your stories and reviews there; add custom intro text, SEO title or new places under **Location pages**. They are in the sitemap and linked from the footer.
+- **Where couples come from**: the enquiry form asks "How did you hear about us?" and also records the link they came from (`?utm_source=…`, Google, Instagram…); Enquiries shows a yearly table of enquiries, bookings and booked value per source.
+
+## Custom domain
+
+1. Buy a domain (e.g. sketchwedding.in).
+2. Render → the service → **Settings → Custom Domains → Add**, then create the DNS record it shows (a `CNAME` to `sketch-wedding.onrender.com`, or the `A` record for the bare domain) at your domain provider. HTTPS is automatic.
+3. Admin → **Site text, contact & SEO → Website address**: put the new address, so links sent to clients, the sitemap and Google use it.
+
+
 ## SEO
 
 Every public URL is served with its own `<title>`, meta description, canonical

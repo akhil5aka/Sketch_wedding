@@ -1,11 +1,13 @@
 import { Link } from 'react-router-dom';
 import { useApi } from '../../lib/api';
 import { Badge, Card, PageHeader } from '../ui';
-import { relative, shortDate, Stat, useMoney } from '../erp/util';
+import { relative, shortDate, Stat, useMe, useMoney } from '../erp/util';
 
 export default function Dashboard({ base }) {
   const { data } = useApi('/admin/stats');
   const { data: o } = useApi('/admin/erp/overview');
+  const { data: rem } = useApi('/admin/reminders');
+  const owner = useMe().role === 'owner';
   const money = useMoney();
   const hour = new Date().getHours();
 
@@ -14,11 +16,32 @@ export default function Dashboard({ base }) {
       <PageHeader title={hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'} subtitle="What's coming up, what's due, and how the month is going." />
       {o && (
         <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Stat label="Income this month" value={money(o.monthIncome)} sub={`Expenses ${money(o.monthExpense)}`} />
-          <Stat label="Outstanding from clients" value={money(o.outstanding)} />
+          {owner ? (
+            <>
+              <Stat label="Income this month" value={money(o.monthIncome)} sub={`Expenses ${money(o.monthExpense)}`} />
+              <Stat label="Outstanding from clients" value={money(o.outstanding)} />
+            </>
+          ) : (
+            <>
+              <Stat label="Shoots in 30 days" value={o.shoots.length} />
+              <Stat label="Tasks this week" value={o.tasks.length} />
+            </>
+          )}
           <Stat label="Deliveries due in 14 days" value={o.deliveries.length} tone={o.deliveries.some((d) => d.overdue) ? 'red' : undefined} sub={o.deliveries.some((d) => d.overdue) ? `${o.deliveries.filter((d) => d.overdue).length} overdue` : undefined} />
           <Stat label="Unread enquiries" value={data?.unread ?? '—'} sub={o.openQuotes ? `${o.openQuotes} quotation${o.openQuotes > 1 ? 's' : ''} awaiting reply` : undefined} />
         </div>
+      )}
+      {rem?.length > 0 && (
+        <Card title={`Today's reminders (${rem.length})`} className="mb-6" actions={<Link to={`${base}/reminders`} className="text-sm text-stone-600 hover:underline">Open with messages →</Link>}>
+          <ul className="grid gap-x-8 text-sm md:grid-cols-2">
+            {rem.slice(0, 6).map((r) => (
+              <li key={r.id} className="flex items-baseline gap-2 border-b border-stone-100 py-2">
+                <span className={`h-2 w-2 shrink-0 rounded-full ${r.priority === 1 ? 'bg-red-500' : r.priority === 2 ? 'bg-amber-500' : 'bg-stone-300'}`} />
+                <span className="min-w-0"><span className="font-medium">{r.title}</span>{r.detail && <span className="block truncate text-xs text-stone-500">{r.detail}</span>}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
       )}
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="Upcoming shoots · 30 days" actions={<Link to={`${base}/calendar`} className="text-sm text-stone-600 hover:underline">Calendar</Link>}>
@@ -58,7 +81,7 @@ export default function Dashboard({ base }) {
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Card title="Quick actions">
           <div className="grid gap-2 text-sm sm:grid-cols-2">
-            {[['quotes/new', 'New quotation'], ['bookings/new', 'New booking'], ['finance', 'Record a payment or expense'], ['tasks', 'Add a task'], ['sections', 'Change website photos'], ['posts/new', 'Write a blog post']].map(([to, l]) => (
+            {[['quotes/new', 'New quotation'], ['bookings/new', 'New booking'], owner ? ['finance', 'Record a payment or expense'] : ['galleries', 'Deliver a photo gallery'], ['tasks', 'Add a task'], ['sections', 'Change website photos'], ['posts/new', 'Write a blog post']].map(([to, l]) => (
               <Link key={to} className="rounded-md border border-stone-200 px-4 py-3 hover:bg-stone-50" to={`${base}/${to}`}>{l} →</Link>
             ))}
           </div>

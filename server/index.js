@@ -1,17 +1,20 @@
 import express from 'express';
-import multer from 'multer';
 import compression from 'compression';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { imageSize } from 'image-size';
 import { db, save, flush, refresh, newId, uniqueSlug, ROOT, UPLOAD_DIR, STORAGE } from './db.js';
 import { seedIfEmpty, DEFAULT_SETTINGS, SEED_VIDEOS } from './seed.js';
 import { renderSeo, sitemap, robots, originFor } from './seo.js';
 import { applySeo } from './html.js';
 import { erpRouter } from './erp.js';
-import { cloudinaryEnabled, cloudinaryUpload, cloudinaryDelete } from './cloudinary.js';
+import { upload, photoFromUpload, removePhotoFile, ALLOWED, photoOut } from './media.js';
 import { login, logout, me, requireAdmin } from './auth.js';
+import { clientRouter } from './client.js';
+import { publicExtras, adminExtras, publicLocations } from './extras.js';
+import { teamRouter, permissions } from './team.js';
+import { startDailyJobs } from './reminders.js';
+import { notify } from './notify.js';
+import { LEAD_SOURCES, channelOf } from '../src/shared/erp.js';
 import { syncInstagram, instagramStatus, connectInstagram, updateInstagramOptions, disconnectInstagram, markExistingAsSeen, startInstagramSync } from './instagram.js';
 import { SECTIONS, SIZES, ALIGNS, FITS, orientationOf, STORY_CATEGORIES } from '../src/shared/sections.js';
 
@@ -55,7 +58,9 @@ app.use(async (req, res, next) => {
   };
   next();
 });
-app.use(express.json({ limit: '2mb' }));
+// Restoring a backup sends the whole database; everything else is small.
+const smallJson = express.json({ limit: '2mb' });
+app.use((req, res, next) => (req.path === '/api/admin/restore' ? next() : smallJson(req, res, next)));
 
 /* ----------------------------- helpers ----------------------------- */
 
@@ -102,8 +107,6 @@ function cleanBlocks(arr) {
   return out;
 }
 
-const photoOut = (p) =>
-  p && { id: p.id, url: p.url, width: p.width, height: p.height, ratio: p.ratio, orientation: p.orientation, alt: p.alt };
 const resolve = (items) => (items || []).map((pl) => ({ ...pl, photo: photoOut(photoById(pl.photoId)) })).filter((pl) => pl.photo);
 const resolveBlocks = (blocks) =>
   (blocks || [])
@@ -138,7 +141,13 @@ api.get('/site', (_req, res) => {
   const d = db();
   const sections = {};
   for (const key of Object.keys(SECTIONS)) sections[key] = resolve(d.sections[key]);
-  res.json({ settings: { ...DEFAULT_SETTINGS, ...d.settings }, sections });
+  res.json({
+    settings: { ...DEFAULT_SETTINGS, ...d.settings },
+    sections,
+    hasPackages: d.packages.some((p) => p.published),
+    hasReviews: d.reviews.some((r) => r.approved),
+    locations: publicLocations().slice(0, 12).map((l) => ({ slug: l.slug, name: l.name })),
+  });
 });
 
 api.get('/stories', (_req, res) => {
@@ -226,6 +235,11 @@ api.post('/enquiries', (req, res) => {
     eventDate: dateStr(b.eventDate),
     location: str(b.location, 200),
     message: text(b.message, 5000).trim(),
+    source: LEAD_SOURCES.includes(b.source) ? b.source : '',
+    utm: b.utm && typeof b.utm === 'object' ? { source: str(b.utm.source, 80), medium: str(b.utm.medium, 80), campaign: str(b.utm.campaign, 120) } : {},
+    referrer: str(b.referrer, 120),
+    landing: str(b.landing, 200),
+    packageId: db().packages.some((p) => p.id === b.packageId) ? b.packageId : null,
     read: false,
     createdAt: new Date().toISOString(),
   };
@@ -236,8 +250,13 @@ api.post('/enquiries', (req, res) => {
   db().enquiries.unshift(e);
   db().enquiries = db().enquiries.slice(0, 5000);
   save();
+  const pkg = e.packageId && db().packages.find((p) => p.id === e.packageId);
+  notify('enquiry', `New enquiry from ${e.name}`, [e.eventDate && `Date: ${e.eventDate}`, e.location && `Venue: ${e.location}`, pkg && `Package: ${pkg.name}`, `Found us via: ${channelOf(e)}`, e.phone && `Phone: ${e.phone}`, e.email && `Email: ${e.email}`, e.message && `\n${e.message}`].filter(Boolean).join('\n'), 'enquiries');
   res.status(201).json({ ok: true });
 });
+
+api.use('/client', clientRouter());
+api.use(publicExtras(storySummary));
 
 api.post('/auth/login', login);
 api.post('/auth/logout', logout);
@@ -247,6 +266,7 @@ api.get('/auth/me', me);
 
 const admin = express.Router();
 admin.use(requireAdmin);
+admin.use(permissions);
 admin.use((_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
@@ -273,7 +293,7 @@ admin.put('/settings', (req, res) => {
   const b = req.body || {};
   const out = {};
   for (const key of Object.keys(DEFAULT_SETTINGS)) {
-    const long = ['introText', 'aboutText', 'filmsText', 'seoDescription', 'seoKeywords', 'bankDetails', 'quoteTerms', 'businessAddress'].includes(key);
+    const long = ['introText', 'aboutText', 'filmsText', 'seoDescription', 'seoKeywords', 'bankDetails', 'quoteTerms', 'businessAddress', 'packagesIntro'].includes(key);
     out[key] = long ? text(b[key], 20000) : str(b[key], 500);
   }
   out.siteUrl = /^https?:\/\/[^\s/]+/.test(out.siteUrl) ? out.siteUrl.replace(/\/+$/, '') : '';
@@ -304,22 +324,10 @@ function usageOf(photoId) {
 admin.get('/photos', (_req, res) => {
   res.json(
     db()
-      .photos.slice()
+      .photos.filter((p) => !p.galleryId)
       .reverse()
       .map((p) => ({ ...photoOut(p), createdAt: p.createdAt, usedIn: usageOf(p.id) })),
   );
-});
-
-const ALLOWED = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/avif': '.avif' };
-const upload = multer({
-  storage: cloudinaryEnabled
-    ? multer.memoryStorage()
-    : multer.diskStorage({
-        destination: UPLOAD_DIR,
-        filename: (_req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ALLOWED[file.mimetype]}`),
-      }),
-  limits: { fileSize: 30 * 1024 * 1024, files: 50 },
-  fileFilter: (_req, file, cb) => cb(null, Boolean(ALLOWED[file.mimetype])),
 });
 
 admin.post('/photos', upload.array('files', 50), async (req, res) => {
@@ -327,26 +335,12 @@ admin.post('/photos', upload.array('files', 50), async (req, res) => {
   const failed = [];
   for (const f of req.files || []) {
     try {
-      const { width, height } = imageSize(f.buffer || fs.readFileSync(f.path));
-      if (!width || !height) throw new Error('no size');
-      const cloud = cloudinaryEnabled ? await cloudinaryUpload(f) : null;
-      const photo = {
-        id: newId(),
-        url: cloud ? cloud.url : `/uploads/${f.filename}`,
-        file: cloud ? null : f.filename,
-        ...(cloud && { cloudinaryId: cloud.publicId }),
-        alt: str(path.parse(f.originalname).name.replace(/[-_]+/g, ' '), 200),
-        width,
-        height,
-        ratio: +(width / height).toFixed(4),
-        orientation: orientationOf(width / height),
-        createdAt: new Date().toISOString(),
-      };
+      const photo = await photoFromUpload(f);
+      delete photo.name;
       db().photos.push(photo);
       created.push({ ...photoOut(photo), createdAt: photo.createdAt, usedIn: [] });
     } catch (err) {
       console.error('[upload]', f.originalname, err.message);
-      if (f.path) fs.rm(f.path, () => {});
       failed.push(f.originalname);
     }
   }
@@ -426,12 +420,7 @@ admin.delete('/photos/:id', (req, res) => {
       .map((b) => (b.type === 'gallery' ? { ...b, items: b.items.filter((x) => x.photoId !== id) } : b));
   }
   // Only delete files we own (uploads); never touch the repo's public/ images.
-  if (p.cloudinaryId) cloudinaryDelete(p.cloudinaryId).catch((err) => console.error('[cloudinary] delete failed', err));
-  if (p.blob) import('@vercel/blob').then(({ del }) => del(p.url)).catch((err) => console.error('[blob] delete failed', err));
-  if (p.file) {
-    const target = path.resolve(UPLOAD_DIR, p.file);
-    if (target.startsWith(UPLOAD_DIR + path.sep)) fs.rm(target, { force: true }, () => {});
-  }
+  removePhotoFile(p);
   save();
   res.json({ ok: true });
 });
@@ -623,9 +612,14 @@ admin.put('/videos', async (req, res) => {
 
 // --- studio ERP (bookings, deliverables, tasks, quotes, finance, calendar)
 admin.use('/erp', erpRouter());
+admin.use(teamRouter());
+admin.use(adminExtras({ originFor }));
 
 // --- enquiries
-admin.get('/enquiries', (_req, res) => res.json(db().enquiries));
+admin.get('/enquiries', (_req, res) => {
+  const d = db();
+  res.json(d.enquiries.map((e) => ({ ...e, channel: channelOf(e), bookingId: d.bookings.find((b) => b.enquiryId === e.id)?.id || null, packageName: d.packages.find((p) => p.id === e.packageId)?.name || '' })));
+});
 admin.patch('/enquiries/:id', (req, res) => {
   const e = db().enquiries.find((x) => x.id === req.params.id);
   if (!e) return notFound(res);
@@ -677,6 +671,7 @@ app.use((err, _req, res, _next) => {
 });
 
 startInstagramSync(ready);
+startDailyJobs(ready);
 if (!VERCEL) app.listen(PORT, () => console.log(`[server] http://localhost:${PORT}${PROD ? '' : '  (API for the Vite dev server)'}`));
 
 export default app;

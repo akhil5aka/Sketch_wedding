@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useSite } from './SiteContext';
 
-const LINKS = [
+const BASE_LINKS = [
   ['/', 'Home'],
   ['/stories', 'Stories'],
   ['/portfolio', 'Portfolio'],
   ['/films', 'Films'],
+  ['/packages', 'Packages'],
   ['/blog', 'Blog'],
   ['/about', 'About'],
   ['/contact', 'Contact'],
@@ -16,7 +17,8 @@ const LINKS = [
 const overlayPage = (path) => path === '/' || path === '/films' || path.startsWith('/story/');
 
 export default function Navbar() {
-  const { settings } = useSite();
+  const { settings, hasPackages } = useSite();
+  const LINKS = BASE_LINKS.filter(([to]) => to !== '/packages' || hasPackages);
   const { pathname } = useLocation();
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);

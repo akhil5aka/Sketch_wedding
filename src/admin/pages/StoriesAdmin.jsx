@@ -27,7 +27,7 @@ export default function StoriesAdmin({ base }) {
                   {s.published ? <Badge tone="green">Live</Badge> : <Badge tone={s.fromInstagram ? 'amber' : 'stone'}>{s.fromInstagram ? 'To review' : 'Draft'}</Badge>}
                 </span>
               </div>
-              <p className="mt-1 text-sm text-stone-500">{[formatDate(s.date), s.location, `${s.photoCount} photos`].filter(Boolean).join(' · ')}</p>
+              <p className="mt-1 text-sm text-stone-500">{[formatDate(s.date), s.location, `${s.photoCount} photo${s.photoCount === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>
             </div>
           </Link>
         ))}

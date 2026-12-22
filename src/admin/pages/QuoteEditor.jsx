@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import { ERP } from '../../shared/erp';
 import { Button, Card, Field, PageHeader, inputCls, useToast, useUnsavedWarning } from '../ui';
 import { uid } from '../components/placement';
-import { addDays, todayStr, useBusiness, useMoney } from '../erp/util';
+import { ShareBox, addDays, shortDate, todayStr, useBusiness, useMoney } from '../erp/util';
 
 function totalsOf(q) {
   const subtotal = q.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.rate) || 0), 0);
@@ -27,6 +27,11 @@ export default function QuoteEditor({ base }) {
   const [form, setForm] = useState(null);
   const [saved, setSaved] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [packages, setPackages] = useState([]);
+
+  useEffect(() => {
+    api('/admin/packages').then(setPackages).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!isNew) {
@@ -53,9 +58,11 @@ export default function QuoteEditor({ base }) {
     };
     const enquiryId = params.get('enquiry');
     if (enquiryId)
-      api('/admin/enquiries').then((list) => {
+      Promise.all([api('/admin/enquiries'), api('/admin/packages').catch(() => [])]).then(([list, pkgs]) => {
         const e = list.find((x) => x.id === enquiryId);
-        setForm(e ? { ...q, enquiryId, client: { name: e.name, phone: e.phone, email: e.email, address: '' }, eventDate: e.eventDate, notes: e.location ? `Venue: ${e.location}` : '' } : q);
+        const pkg = e?.packageId && pkgs.find((p) => p.id === e.packageId);
+        const fromPkg = pkg ? { title: pkg.name, items: pkg.items.map((i) => ({ ...i, id: uid() })) } : {};
+        setForm(e ? { ...q, ...fromPkg, enquiryId, client: { name: e.name, phone: e.phone, email: e.email, address: '' }, eventDate: e.eventDate, notes: e.location ? `Venue: ${e.location}` : '' } : q);
       });
     else setForm(q);
   }, [id, isNew, params, toast, biz.currency, biz.defaultTaxRate, biz.quoteTerms]);
@@ -91,6 +98,21 @@ export default function QuoteEditor({ base }) {
     const b = await api(`/admin/erp/quotes/${q.id}/convert`, { method: 'POST' });
     toast(`Booking ${b.code} created with standard deliverables`);
     nav(`${base}/bookings/${b.id}`);
+  }
+
+  async function share() {
+    const q = dirty ? await save() : form;
+    if (!q) return;
+    const out = await api(`/admin/erp/quotes/${q.id}/share`, { method: 'POST' });
+    setForm(out);
+    setSaved(out);
+    toast('Client link ready');
+  }
+  function addPackage(pid) {
+    const p = packages.find((x) => x.id === pid);
+    if (!p) return;
+    const blankItems = form.items.every((i) => !i.description || !Number(i.rate));
+    set({ items: [...(blankItems ? [] : form.items), ...p.items.map((i) => ({ ...i, id: uid() }))], title: blankItems ? p.name : form.title });
   }
 
   async function remove() {
@@ -129,7 +151,20 @@ export default function QuoteEditor({ base }) {
               ))}
             </div>
           </Card>
-          <Card title="Line items" actions={<Button variant="secondary" onClick={() => set({ items: [...form.items, { id: uid(), description: '', qty: 1, rate: 0 }] })}>+ Add item</Button>}>
+          <Card
+            title="Line items"
+            actions={
+              <>
+                {packages.length > 0 && (
+                  <select className="rounded-md border border-stone-300 px-2 py-2 text-sm" value="" onChange={(e) => addPackage(e.target.value)}>
+                    <option value="">+ Add a package…</option>
+                    {packages.map((p) => <option key={p.id} value={p.id}>{p.name} ({money(p.total)})</option>)}
+                  </select>
+                )}
+                <Button variant="secondary" onClick={() => set({ items: [...form.items, { id: uid(), description: '', qty: 1, rate: 0 }] })}>+ Add item</Button>
+              </>
+            }
+          >
             <div className="space-y-2">
               <div className="hidden grid-cols-[1fr_70px_120px_120px_32px] gap-2 text-xs font-medium uppercase text-stone-500 sm:grid"><span>Description</span><span>Qty</span><span>Rate</span><span className="text-right">Amount</span><span /></div>
               {form.items.map((i) => (
@@ -151,6 +186,29 @@ export default function QuoteEditor({ base }) {
           </Card>
         </div>
         <div className="space-y-6">
+          {!isNew && (
+            <Card title="Send to the client">
+              {form.acceptedAt && <p className="mb-3 rounded-md bg-emerald-50 p-2 text-sm text-emerald-900">✓ Accepted online by <strong>{form.acceptedBy}</strong> on {shortDate(form.acceptedAt.slice(0, 10))}.</p>}
+              {form.declinedAt && <p className="mb-3 rounded-md bg-red-50 p-2 text-sm text-red-900">Declined on {shortDate(form.declinedAt.slice(0, 10))}.{form.declineReason && <> Reason: “{form.declineReason}”</>}</p>}
+              {form.shareToken ? (
+                <>
+                  <ShareBox
+                    url={`${window.location.origin}/q/${form.shareToken}`}
+                    phone={form.client.phone}
+                    email={form.client.email}
+                    subject={`Quotation ${form.number}`}
+                    message={`Hi ${form.client.name.split(/\s|&/)[0] || ''}! Here's your quotation${form.eventDate ? ` for ${shortDate(form.eventDate)}` : ''}. You can confirm it online with one click:`}
+                  />
+                  <p className="mt-2 text-xs text-stone-500">{form.viewedAt ? `Opened by the client on ${shortDate(form.viewedAt.slice(0, 10))}.` : 'Not opened yet.'} When they accept, a booking is created and you get an alert.</p>
+                </>
+              ) : (
+                <div className="space-y-2 text-sm text-stone-600">
+                  <p>Share a link where the couple can read the quotation, download the PDF and accept it online. Accepting creates the booking automatically.</p>
+                  <Button variant="secondary" onClick={share} disabled={busy}>Create client link</Button>
+                </div>
+              )}
+            </Card>
+          )}
           <Card title="Details">
             <div className="grid gap-3">
               <Field label="Status"><select className={inputCls} value={form.status} onChange={(e) => set({ status: e.target.value })}>{ERP.quoteStatuses.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></Field>

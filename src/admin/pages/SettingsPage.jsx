@@ -27,6 +27,13 @@ const GROUPS = [
     ['bankDetails', 'Bank / UPI details for payment', 'area'],
     ['quoteTerms', 'Default quotation terms', 'long'],
   ]],
+  ['Client payments & availability', [
+    ['upiId', 'UPI ID for client payments (e.g. sketchwedding@okicici)'],
+    ['upiName', 'Name shown in the UPI app'],
+    ['advancePercent', 'Advance to ask for, % of the total (e.g. 50)'],
+    ['maxShootsPerDay', 'Shoots you can take on one day (enquiry form date check)'],
+  ]],
+  ['Packages page', [['packagesIntro', 'Intro text', 'area']]],
   ['About page', [['aboutHeading', 'Heading'], ['aboutText', 'Text', 'long']]],
   ['Contact', [['phone', 'Phone'], ['whatsapp', 'WhatsApp number (digits with country code)'], ['email', 'Email'], ['location', 'Studio location'], ['instagram', 'Instagram URL'], ['facebook', 'Facebook URL'], ['youtube', 'YouTube URL'], ['youtubeChannelId', 'YouTube channel ID (starts with UC…, for “Latest From Our Channel”)']]],
 ];
@@ -76,6 +83,7 @@ export default function SettingsPage() {
     <>
       <PageHeader title="Site text & contact" subtitle='Long text fields: leave a blank line between paragraphs; start a line with "## " for a sub-heading.' actions={<Button onClick={save} disabled={!dirty || busy}>{busy ? 'Saving…' : 'Save'}</Button>} />
       <div className="space-y-6">
+        <Integrations />
         <Card title="Logo">
           <div className="grid gap-6 md:grid-cols-[260px_1fr]">
             <PhotoField label="Studio logo" value={form.logoId || null} aspect="3/1" contain onChange={(id) => setForm({ ...form, logoId: id || '' })} />
@@ -106,5 +114,30 @@ export default function SettingsPage() {
         ))}
       </div>
     </>
+  );
+}
+
+function Integrations() {
+  const [i, setI] = useState(null);
+  useEffect(() => {
+    api('/admin/integrations').then(setI).catch(() => {});
+  }, []);
+  if (!i) return null;
+  const row = (on, name, yes, no) => (
+    <li className="flex gap-3 py-2">
+      <span className={on ? 'text-emerald-600' : 'text-stone-300'}>{on ? '●' : '○'}</span>
+      <span><strong className="font-medium">{name}</strong>: <span className="text-stone-600">{on ? yes : no}</span></span>
+    </li>
+  );
+  return (
+    <Card title="Connections">
+      <ul className="divide-y divide-stone-100 text-sm">
+        {row(i.email, 'Email alerts', `new enquiries, accepted quotes, payments and reviews are emailed to ${i.email?.to}, plus a morning summary.`, 'off. Set SMTP_URL (and NOTIFY_EMAIL) on the server, e.g. a Gmail app password: smtps://you%40gmail.com:app-password@smtp.gmail.com:465. Alerts still appear under Reminders & alerts.')}
+        {row(i.razorpay, 'Online card payments (Razorpay)', 'couples can pay by card, net banking or wallet on their booking page; payments are recorded automatically.', 'off. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET on the server. UPI payments below work without it.')}
+        {row(i.cloudinary, 'Photo storage (Cloudinary)', 'photos and daily backups are stored on Cloudinary.', `off: photos are stored on the server${i.database === 'file' ? "'s disk" : ''}.`)}
+        {row(i.database === 'redis', 'Database', 'Upstash Redis.', 'a file on the server disk.')}
+        {row(i.instagram, 'Instagram', 'connected (Stories page).', 'not connected (Stories → Connect Instagram).')}
+      </ul>
+    </Card>
   );
 }

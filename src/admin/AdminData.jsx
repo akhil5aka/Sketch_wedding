@@ -31,7 +31,7 @@ async function uploadToBlob(files) {
   return { created, failed };
 }
 
-export function AdminDataProvider({ children }) {
+export function AdminDataProvider({ children, enabled = true }) {
   const [photos, setPhotos] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -43,8 +43,8 @@ export function AdminDataProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    reloadPhotos().catch(() => setLoading(false));
-  }, [reloadPhotos]);
+    if (enabled) reloadPhotos().catch(() => setLoading(false));
+  }, [reloadPhotos, enabled]);
 
   const upload = useCallback(async (files) => {
     uploadMode ||= api('/admin/upload-mode').then((r) => r.mode).catch(() => 'local');

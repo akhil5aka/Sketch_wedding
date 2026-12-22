@@ -44,6 +44,14 @@ const EMPTY = () => ({
   quotes: [],
   transactions: [],
   events: [],
+  // Client-facing
+  galleries: [],
+  reviews: [],
+  packages: [],
+  locations: [],
+  claims: [],
+  notifications: [],
+  users: [],
   meta: {},
 });
 

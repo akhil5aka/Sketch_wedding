@@ -1,6 +1,9 @@
-// Single-admin auth: credentials come from env vars, the session is an
-// HMAC-signed token in an HttpOnly, SameSite=Strict cookie.
+// Admin auth. The owner's credentials come from env vars; team members
+// (managers, editors, shooters) are stored in the database with scrypt
+// password hashes. The session is an HMAC-signed token in an HttpOnly,
+// SameSite=Strict cookie.
 import crypto from 'node:crypto';
+import { db } from './db.js';
 
 const PROD = process.env.NODE_ENV === 'production';
 const COOKIE = 'sw_session';
@@ -78,19 +81,48 @@ function fail(ip) {
   attempts.set(ip, a);
 }
 
+// scrypt hash as "salt:hash" (hex)
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return `${salt}:${crypto.scryptSync(String(password), salt, 64).toString('hex')}`;
+}
+function checkPassword(password, stored) {
+  const [salt, hex] = String(stored || '').split(':');
+  if (!salt || !hex) return false;
+  const a = crypto.scryptSync(String(password), salt, 64);
+  const b = Buffer.from(hex, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+const findUser = (username) => (db().users || []).find((x) => x.active !== false && x.username === String(username || '').trim().toLowerCase());
+
+// Who is signed in: the owner, or a team member who still exists and is active.
+function current(req) {
+  const s = verify(readCookie(req, COOKIE));
+  if (!s) return null;
+  if (!s.id) return { username: s.u, name: s.u, role: 'owner' };
+  const u = (db().users || []).find((x) => x.id === s.id && x.active !== false);
+  if (!u || (u.sessionVersion || 0) !== (s.v || 0)) return null;
+  return { username: u.username, name: u.name || u.username, role: u.role, id: u.id };
+}
+
 export function login(req, res) {
   const ip = req.ip;
   if (locked(ip)) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
   const { username, password } = req.body || {};
-  const ok = safeEqual(username || '', ADMIN_USER) & safeEqual(password || '', ADMIN_PASSWORD);
-  if (!ok) {
+  const owner = safeEqual(username || '', ADMIN_USER) & safeEqual(password || '', ADMIN_PASSWORD);
+  const member = !owner && findUser(username);
+  if (!owner && !(member && checkPassword(password || '', member.passwordHash))) {
     fail(ip);
     return res.status(401).json({ error: 'Wrong username or password.' });
   }
   attempts.delete(ip);
-  setCookie(res, sign({ u: ADMIN_USER, exp: Date.now() + MAX_AGE_S * 1000 }), MAX_AGE_S);
-  res.json({ user: ADMIN_USER });
+  const payload = owner ? { u: ADMIN_USER } : { u: member.username, id: member.id, v: member.sessionVersion || 0 };
+  setCookie(res, sign({ ...payload, exp: Date.now() + MAX_AGE_S * 1000 }), MAX_AGE_S);
+  res.json(owner ? { user: ADMIN_USER, name: ADMIN_USER, role: 'owner' } : { user: member.username, name: member.name || member.username, role: member.role });
 }
+
+export const verifyPassword = checkPassword;
 
 export function logout(_req, res) {
   setCookie(res, '', 0);
@@ -98,14 +130,21 @@ export function logout(_req, res) {
 }
 
 export function me(req, res) {
-  const s = verify(readCookie(req, COOKIE));
-  if (!s) return res.status(401).json({ error: 'Not signed in.' });
-  res.json({ user: s.u });
+  const u = current(req);
+  if (!u) return res.status(401).json({ error: 'Not signed in.' });
+  res.json({ user: u.username, name: u.name, role: u.role });
 }
 
 export function requireAdmin(req, res, next) {
-  const s = verify(readCookie(req, COOKIE));
-  if (!s) return res.status(401).json({ error: 'Not signed in.' });
-  req.admin = s.u;
+  const u = current(req);
+  if (!u) return res.status(401).json({ error: 'Not signed in.' });
+  req.user = u;
+  req.admin = u.username;
   next();
 }
+
+export const ownerName = () => ADMIN_USER;
+
+// Short-lived signed keys for client pages (e.g. an unlocked gallery).
+export const signKey = (payload, ttlS) => sign({ ...payload, exp: Date.now() + ttlS * 1000 });
+export const verifyKey = (key) => verify(key);

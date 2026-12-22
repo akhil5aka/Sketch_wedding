@@ -57,6 +57,7 @@ export default function FinancePage({ base }) {
         subtitle="Money in and out, profit, and what clients still owe you."
         actions={s && <select className="rounded-md border border-stone-300 bg-white px-3 py-2 text-sm" value={year} onChange={(e) => setYear(Number(e.target.value))}>{s.years.map((y) => <option key={y}>{y}</option>)}</select>}
       />
+      <ClientPayments base={base} money={money} onChange={reload} />
       {s && (
         <>
           <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -82,7 +83,7 @@ export default function FinancePage({ base }) {
                     <td className="py-2">{t.category}{t.method ? <span className="text-xs text-stone-500"> · {t.method}</span> : ''}</td>
                     <td className="py-2 text-stone-600">{t.bookingId ? <Link className="hover:underline" to={`${base}/bookings/${t.bookingId}`}>{bookingName(t.bookingId)}</Link> : ''}{t.note ? <span className="block text-xs">{t.note}</span> : ''}</td>
                     <td className={`whitespace-nowrap py-2 text-right tabular-nums ${t.type === 'income' ? 'text-emerald-700' : 'text-red-700'}`}>{t.type === 'income' ? '+' : '−'}{money(t.amount)}</td>
-                    <td className="py-2 pl-2 text-right"><button className="text-xs text-stone-400 hover:text-red-700" onClick={() => del(t)}>Delete</button></td>
+                    <td className="whitespace-nowrap py-2 pl-2 text-right">{t.type === 'income' && <a className="mr-3 text-xs text-sky-700 hover:underline" href={`/api/admin/erp/transactions/${t.id}/receipt`} title={t.receiptNo}>Receipt</a>}<button className="text-xs text-stone-400 hover:text-red-700" onClick={() => del(t)}>Delete</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -129,5 +130,36 @@ export default function FinancePage({ base }) {
         </div>
       </div>
     </>
+  );
+}
+
+// Payments couples reported on their booking page (UPI), waiting for a check.
+function ClientPayments({ base, money, onChange }) {
+  const { data, setData } = useApi('/admin/erp/claims');
+  const toast = useToast();
+  const pending = (data || []).filter((c) => c.status === 'pending');
+  if (!pending.length) return null;
+  async function act(c, action) {
+    if (action === 'reject' && !window.confirm(`Reject the ${money(c.amount)} payment reported for ${c.booking}? (Only if it never arrived.)`)) return;
+    const out = await api(`/admin/erp/claims/${c.id}/${action}`, { method: 'POST', body: {} });
+    setData((l) => l.map((x) => (x.id === c.id ? out : x)));
+    toast(action === 'confirm' ? 'Payment recorded, receipt ready' : 'Rejected');
+    onChange();
+  }
+  return (
+    <Card title={`Client payments to confirm (${pending.length})`} className="mb-6 border-amber-300">
+      <p className="mb-3 text-sm text-stone-600">Couples told you they paid by UPI. Check your bank or UPI app, then confirm: the payment is recorded and their receipt appears on their page.</p>
+      <ul className="divide-y divide-stone-100 text-sm">
+        {pending.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <span>
+              <strong className="tabular-nums">{money(c.amount)}</strong> · <Link className="hover:underline" to={`${base}/bookings/${c.bookingId}`}>{c.booking}</Link>
+              <span className="block text-xs text-stone-500">{shortDate(c.date)} · {c.method}{c.reference ? ` · ref ${c.reference}` : ' · no reference given'}</span>
+            </span>
+            <span className="flex gap-2"><Button onClick={() => act(c, 'confirm')}>Confirm received</Button><Button variant="ghost" onClick={() => act(c, 'reject')}>Not received</Button></span>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }

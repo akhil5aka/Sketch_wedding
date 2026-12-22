@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api';
-import { ERP } from '../../shared/erp';
+import { ERP, LEAD_SOURCES } from '../../shared/erp';
 import { Button, Card, Field, PageHeader, inputCls, useToast, useUnsavedWarning } from '../ui';
 import { uid } from '../components/placement';
-import { StatusBadge, addDays, relative, shortDate, todayStr, useMoney } from '../erp/util';
+import { ShareBox, StatusBadge, plural, addDays, relative, shortDate, todayStr, useMe, useMoney } from '../erp/util';
 
-const blank = () => ({ title: '', client: { name: '', phone: '', email: '', address: '' }, status: 'booked', packageName: '', amount: 0, events: [{ id: uid(), name: 'Wedding', date: '', time: '', venue: '' }], deliverables: [], notes: '' });
+const blank = () => ({ title: '', client: { name: '', phone: '', email: '', address: '' }, status: 'booked', packageName: '', amount: 0, events: [{ id: uid(), name: 'Wedding', date: '', time: '', venue: '', crew: '' }], deliverables: [], notes: '', source: '' });
 const cell = 'rounded border border-stone-300 px-2 py-1.5 text-sm w-full';
 
 export default function BookingEditor({ base }) {
@@ -21,6 +21,9 @@ export default function BookingEditor({ base }) {
   const [tx, setTx] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [busy, setBusy] = useState(false);
+  const me = useMe();
+  const owner = me.role === 'owner';
+  const [galleries, setGalleries] = useState([]);
   const [pay, setPay] = useState({ amount: '', date: todayStr(), method: 'UPI', note: '', type: 'income', category: 'Booking payment' });
 
   useEffect(() => {
@@ -29,17 +32,19 @@ export default function BookingEditor({ base }) {
       if (enquiryId)
         api('/admin/enquiries').then((list) => {
           const e = list.find((x) => x.id === enquiryId);
-          if (e) setForm((f) => ({ ...f, enquiryId, title: `${e.name} Wedding`, client: { name: e.name, phone: e.phone, email: e.email, address: '' }, events: [{ id: uid(), name: 'Wedding', date: e.eventDate, time: '', venue: e.location }], notes: e.message }));
+          if (e) setForm((f) => ({ ...f, enquiryId, source: e.channel === 'Not recorded' ? '' : e.channel, title: `${e.name} Wedding`, client: { name: e.name, phone: e.phone, email: e.email, address: '' }, events: [{ id: uid(), name: 'Wedding', date: e.eventDate, time: '', venue: e.location, crew: '' }], notes: e.message }));
         });
       return;
     }
     api(`/admin/erp/bookings/${id}`).then((b) => { setForm(b); setSaved(b); }).catch((e) => toast(e.message, 'error'));
-    api('/admin/erp/transactions').then((all) => setTx(all.filter((t) => t.bookingId === id).sort((a, b) => b.date.localeCompare(a.date))));
+    if (owner) api('/admin/erp/transactions').then((all) => setTx(all.filter((t) => t.bookingId === id).sort((a, b) => b.date.localeCompare(a.date))));
+    api('/admin/galleries').then((all) => setGalleries(all.filter((g) => g.bookingId === id)));
     api('/admin/erp/tasks').then((all) => setTasks(all.filter((t) => t.bookingId === id)));
-  }, [id, isNew, params, toast]);
+  }, [id, isNew, params, toast, owner]);
 
-  const editable = form && { title: form.title, client: form.client, status: form.status, packageName: form.packageName, amount: form.amount, events: form.events, deliverables: form.deliverables, notes: form.notes };
-  const savedEditable = saved && { title: saved.title, client: saved.client, status: saved.status, packageName: saved.packageName, amount: saved.amount, events: saved.events, deliverables: saved.deliverables, notes: saved.notes };
+  const pick = (b) => b && { title: b.title, client: b.client, status: b.status, packageName: b.packageName, amount: b.amount, events: b.events, deliverables: b.deliverables, notes: b.notes, source: b.source || '' };
+  const editable = pick(form);
+  const savedEditable = pick(saved);
   const dirty = isNew || JSON.stringify(editable) !== JSON.stringify(savedEditable);
   useUnsavedWarning(dirty && !!form);
   if (!form) return <p className="text-sm text-stone-500">Loading…</p>;
@@ -93,6 +98,15 @@ export default function BookingEditor({ base }) {
     const b = await api(`/admin/erp/bookings/${id}`);
     setForm((f) => ({ ...f, paid: b.paid, balance: b.balance, spent: b.spent }));
   }
+  async function makePortal() {
+    const r = await api(`/admin/erp/bookings/${id}/portal`, { method: 'POST' });
+    setForm((f) => ({ ...f, portalToken: r.portalToken }));
+    setSaved((f) => ({ ...f, portalToken: r.portalToken }));
+  }
+  async function newGallery() {
+    const g = await api('/admin/galleries', { method: 'POST', body: { bookingId: id } });
+    nav(`${base}/galleries/${g.id}`);
+  }
   async function addTask(title) {
     const t = await api('/admin/erp/tasks', { method: 'POST', body: { title, bookingId: id, dueDate: '' } });
     setTasks((l) => [...l, t]);
@@ -126,21 +140,29 @@ export default function BookingEditor({ base }) {
               <Field label="Address"><input className={inputCls} value={form.client.address} onChange={setClient('address')} /></Field>
               <Field label="Package"><input className={inputCls} value={form.packageName} onChange={(e) => set({ packageName: e.target.value })} placeholder="Wedding + reception, photo & film" /></Field>
               <Field label="Agreed amount (total)"><input type="number" min="0" className={inputCls} value={form.amount} onChange={(e) => set({ amount: e.target.value })} /></Field>
+              <Field label="How they found you" hint="For the “where do bookings come from” report on Enquiries.">
+                <select className={inputCls} value={form.source || ''} onChange={(e) => set({ source: e.target.value })}>
+                  <option value="">Not recorded</option>
+                  {[...new Set([...LEAD_SOURCES, form.source].filter(Boolean))].map((s) => <option key={s}>{s}</option>)}
+                </select>
+              </Field>
             </div>
           </Card>
 
-          <Card title="Event dates" actions={<Button variant="secondary" onClick={() => set({ events: [...form.events, { id: uid(), name: '', date: '', time: '', venue: '' }] })}>+ Add event</Button>}>
+          <Card title="Event dates" actions={<Button variant="secondary" onClick={() => set({ events: [...form.events, { id: uid(), name: '', date: '', time: '', venue: '', crew: '' }] })}>+ Add event</Button>}>
             <div className="space-y-2">
               {form.events.map((e) => (
-                <div key={e.id} className="grid gap-2 sm:grid-cols-[1.2fr_1fr_0.7fr_1.6fr_auto]">
+                <div key={e.id} className="grid gap-2 sm:grid-cols-[1.1fr_1fr_0.7fr_1.4fr_1.1fr_auto]">
                   <input className={cell} list="event-names" placeholder="Event" value={e.name} onChange={(x) => rowSet('events', e.id, { name: x.target.value })} />
                   <input type="date" className={cell} value={e.date} onChange={(x) => rowSet('events', e.id, { date: x.target.value })} />
                   <input type="time" className={cell} value={e.time} onChange={(x) => rowSet('events', e.id, { time: x.target.value })} />
                   <input className={cell} placeholder="Venue" value={e.venue} onChange={(x) => rowSet('events', e.id, { venue: x.target.value })} />
+                  <input className={cell} placeholder="Crew (e.g. Ravi, Anu)" title="Team members on this shoot: they see it under My work and get a reminder" value={e.crew || ''} onChange={(x) => rowSet('events', e.id, { crew: x.target.value })} />
                   <Button variant="ghost" onClick={() => rowDel('events', e.id)} aria-label="Remove event">✕</Button>
                 </div>
               ))}
               {!form.events.length && <p className="text-sm text-stone-500">No dates yet.</p>}
+              {form.events.length > 0 && <p className="text-xs text-stone-500">Crew: names of team members on each shoot (as on the Team page). They see it in My work and you get a WhatsApp reminder for them the day before.</p>}
               <datalist id="event-names">{ERP.eventNames.map((n) => <option key={n} value={n} />)}</datalist>
             </div>
           </Card>
@@ -185,6 +207,34 @@ export default function BookingEditor({ base }) {
 
         <div className="space-y-6">
           {!isNew && (
+            <Card title="Client page">
+              {form.portalToken ? (
+                <ShareBox
+                  url={`${window.location.origin}/client/${form.portalToken}`}
+                  phone={form.client.phone}
+                  email={form.client.email}
+                  subject={`Your booking with us: ${form.title}`}
+                  message={`Hi ${form.client.name.split(/\s|&/)[0] || ''}! Here's your booking page with your dates, payments, invoice and (later) your photos:`}
+                />
+              ) : (
+                <div className="space-y-2 text-sm text-stone-600">
+                  <p>A private page for the couple: their dates, progress, payments (UPI / online), invoice and receipts, photo galleries and a review form.</p>
+                  <Button variant="secondary" onClick={makePortal}>Create client link</Button>
+                </div>
+              )}
+              <div className="mt-4 flex flex-wrap gap-2 border-t border-stone-100 pt-4">
+                {form.amount > 0 && <a href={`/api/admin/erp/bookings/${id}/invoice`} onClick={(e) => dirty && e.preventDefault()}><Button variant="secondary" disabled={dirty}>Invoice PDF{form.invoiceNumber ? ` (${form.invoiceNumber})` : ''}</Button></a>}
+              </div>
+              <div className="mt-4 border-t border-stone-100 pt-4">
+                <p className="mb-2 text-sm font-medium">Photo galleries</p>
+                <ul className="mb-2 space-y-1 text-sm">
+                  {galleries.map((g) => <li key={g.id}><Link className="text-sky-700 hover:underline" to={`${base}/galleries/${g.id}`}>{g.title}</Link> <span className="text-stone-500">· {plural(g.photoCount, 'photo')}{g.published ? '' : ' · draft'}{g.favourites.length ? ` · ♥ ${g.favourites.length}` : ''}</span></li>)}
+                </ul>
+                <Button variant="ghost" className="!px-0" onClick={newGallery}>+ New gallery for this booking</Button>
+              </div>
+            </Card>
+          )}
+          {!isNew && owner && (
             <>
               <Card title="Payments">
                 <div className="mb-4 space-y-1 text-sm">
@@ -212,11 +262,18 @@ export default function BookingEditor({ base }) {
                   {tx.map((t) => (
                     <li key={t.id} className="flex items-center justify-between gap-2 py-2">
                       <span><span className={t.type === 'income' ? 'text-emerald-700' : 'text-red-700'}>{t.type === 'income' ? '+' : '−'}{money(t.amount)}</span> <span className="text-xs text-stone-500">{shortDate(t.date)} · {t.type === 'income' ? t.method : t.category}{t.note ? ` · ${t.note}` : ''}</span></span>
-                      <button className="text-xs text-stone-400 hover:text-red-700" onClick={() => delTx(t)}>Delete</button>
+                      <span className="flex shrink-0 gap-3">
+                        {t.type === 'income' && <a className="text-xs text-sky-700 hover:underline" href={`/api/admin/erp/transactions/${t.id}/receipt`}>Receipt</a>}
+                        <button className="text-xs text-stone-400 hover:text-red-700" onClick={() => delTx(t)}>Delete</button>
+                      </span>
                     </li>
                   ))}
                 </ul>
               </Card>
+            </>
+          )}
+          {!isNew && (
+            <>
               <Card title="Tasks">
                 <ul className="mb-3 space-y-1 text-sm">
                   {tasks.map((t) => <li key={t.id} className={t.status === 'done' ? 'text-stone-400 line-through' : ''}>• {t.title}{t.dueDate ? <span className="text-xs text-stone-500"> · {relative(t.dueDate)}</span> : ''}</li>)}

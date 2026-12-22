@@ -5,6 +5,7 @@
 import { db } from './db.js';
 import { DEFAULT_SETTINGS } from './seed.js';
 import { esc, jsonLd } from './html.js';
+import { publicLocations, publicReviews, packageOut } from './extras.js';
 
 const settings = () => ({ ...DEFAULT_SETTINGS, ...db().settings });
 const photo = (id) => db().photos.find((p) => p.id === id);
@@ -16,6 +17,8 @@ const byDateDesc = (a, b) => String(b).localeCompare(String(a));
 const publishedStories = () => db().stories.filter((s) => s.published).sort((a, b) => byDateDesc(a.date, b.date));
 const publishedPosts = () => db().posts.filter((p) => p.published).sort((a, b) => byDateDesc(a.publishedAt, b.publishedAt));
 const ytThumb = (id) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+// Photo URLs are site-relative, or absolute when stored on Cloudinary.
+const abs = (origin, url) => (/^https?:\/\//.test(url) ? url : origin + url);
 
 export function originFor(req) {
   const fromSettings = settings().siteUrl.replace(/\/+$/, '');
@@ -36,7 +39,7 @@ function business(s, origin) {
     name: s.siteName,
     description: s.seoDescription,
     url: origin + '/',
-    ...(img ? { image: origin + img.url } : {}),
+    ...(img ? { image: abs(origin, img.url) } : {}),
     ...(s.phone ? { telephone: s.phone } : {}),
     ...(s.email ? { email: s.email } : {}),
     ...(s.priceRange ? { priceRange: s.priceRange } : {}),
@@ -66,13 +69,14 @@ const videoLd = (v) => ({
 
 // Minimal semantic HTML for crawlers and link previews that do not run JS.
 function snapshot(s, { h1, intro, links = [], sections = [] }) {
-  const nav = [['/', 'Home'], ['/stories', 'Wedding Stories'], ['/portfolio', 'Portfolio'], ['/films', 'Wedding Films'], ['/blog', 'Blog'], ['/about', 'About'], ['/contact', 'Contact']];
+  const nav = [['/', 'Home'], ['/stories', 'Wedding Stories'], ['/portfolio', 'Portfolio'], ['/films', 'Wedding Films'], ['/packages', 'Packages'], ['/reviews', 'Reviews'], ['/blog', 'Blog'], ['/about', 'About'], ['/contact', 'Contact']];
   return [
     `<header><a href="/">${esc(s.siteName)}</a><nav>${nav.map(([h, l]) => `<a href="${h}">${esc(l)}</a>`).join(' ')}</nav></header>`,
     `<main><h1>${esc(h1)}</h1>`,
     intro ? `<p>${esc(intro)}</p>` : '',
     ...sections.map(([h, p]) => `${h ? `<h2>${esc(h)}</h2>` : ''}${p ? `<p>${esc(p)}</p>` : ''}`),
     links.length ? `<ul>${links.map(([href, label]) => `<li><a href="${esc(href)}">${esc(label)}</a></li>`).join('')}</ul>` : '',
+    publicLocations().length ? `<nav><h2>Wedding photographer in</h2>${publicLocations().map((l) => `<a href="/wedding-photographer/${esc(l.slug)}">${esc(l.name)}</a>`).join(' ')}</nav>` : '',
     `</main><footer><p>${esc(s.siteName)} · ${esc(s.city)}, ${esc(s.region)} · ${esc(s.phone)} · ${esc(s.email)}</p></footer>`,
   ].join('');
 }
@@ -140,7 +144,7 @@ function describe(path, origin) {
           ...(st.date ? { dateCreated: st.date } : {}),
           ...(st.location ? { contentLocation: { '@type': 'Place', name: st.location } } : {}),
           author: { '@id': `${origin}/#business` },
-          image: imgs.slice(0, 20).map((p) => origin + p.url),
+          image: imgs.slice(0, 20).map((p) => abs(origin, p.url)),
         },
       ],
       body: snapshot(s, { h1: `${st.couple}${st.title ? ': ' + st.title : ''}`, intro: st.excerpt, sections: [[`${st.category}${where}`, clip(st.body, 1200)]] }),
@@ -178,7 +182,7 @@ function describe(path, origin) {
           description: clip(p.excerpt || text, 300),
           datePublished: p.publishedAt,
           dateModified: p.updatedAt,
-          ...(cover ? { image: [origin + cover.url] } : {}),
+          ...(cover ? { image: [abs(origin, cover.url)] } : {}),
           author: { '@type': 'Organization', name: brand, url: origin + '/' },
           publisher: { '@id': `${origin}/#business` },
           mainEntityOfPage: `${origin}/blog/${p.slug}`,
@@ -215,6 +219,51 @@ function describe(path, origin) {
       }),
     };
   }
+  const loc = path.match(/^\/wedding-photographer\/([^/]+)\/?$/);
+  if (loc) {
+    const l = publicLocations().find((x) => x.slug === decodeURIComponent(loc[1]));
+    if (!l) return notFound(s);
+    const cover = l.stories.map((st) => photo(st.coverId) || photo(st.bannerId)).find(Boolean);
+    const intro = l.intro || `Candid wedding photography and cinematic films in ${l.name} by ${brand}. ${l.stories.length ? `See ${l.stories.length} real wedding${l.stories.length > 1 ? 's' : ''} we photographed in ${l.name}` : `We photograph weddings in ${l.name} and across ${s.areaServed}`}, and check your date.`;
+    return {
+      ...base,
+      title: `Wedding Photographer in ${l.name} | ${brand}`,
+      description: clip(intro),
+      image: cover?.url || defaultImage,
+      ld: [
+        { ...business(s, origin), areaServed: [l.name, ...s.areaServed.split(',').map((a) => a.trim()).filter(Boolean)] },
+        breadcrumb(origin, [['Home', '/'], ['Wedding Stories', '/stories'], [`Wedding photographer in ${l.name}`, `/wedding-photographer/${l.slug}`]]),
+        ...(l.stories.length ? [{ '@context': 'https://schema.org', '@type': 'ItemList', name: `Weddings in ${l.name}`, itemListElement: l.stories.map((st, i) => ({ '@type': 'ListItem', position: i + 1, url: `${origin}/story/${st.slug}`, name: st.couple })) }] : []),
+      ],
+      body: snapshot(s, { h1: `Wedding Photographer in ${l.name}`, intro: clip(intro, 1000), links: l.stories.map((st) => [`/story/${st.slug}`, `${st.couple}: ${st.category} in ${st.location}`]) }),
+    };
+  }
+  if (path === '/packages') {
+    const pk = db().packages.filter((p) => p.published).sort((a, b) => a.order - b.order).map(packageOut);
+    return {
+      ...base,
+      title: `Wedding Photography Packages & Prices | ${brand}`,
+      description: clip(`${s.packagesIntro} Wedding photography and film packages by ${brand}, ${place}.`),
+      ld: [
+        ...base.ld,
+        breadcrumb(origin, [['Home', '/'], ['Packages', '/packages']]),
+        ...(pk.length ? [{ '@context': 'https://schema.org', '@type': 'OfferCatalog', name: `${brand} wedding packages`, itemListElement: pk.map((p) => ({ '@type': 'Offer', name: p.name, description: p.tagline || clip(p.description, 200), ...(p.total ? { price: p.total, priceCurrency: s.currency || 'INR' } : {}), seller: { '@id': `${origin}/#business` } })) }] : []),
+      ],
+      body: snapshot(s, { h1: 'Wedding Photography Packages', intro: s.packagesIntro, sections: pk.map((p) => [p.name, [p.tagline, p.priceLabel, ...p.highlights].filter(Boolean).join('. ')]) }),
+    };
+  }
+  if (path === '/reviews') {
+    const rv = publicReviews();
+    return {
+      ...base,
+      title: `Reviews from Our Couples | ${brand}, ${place}`,
+      description: rv.length ? clip(`What couples say about ${brand}: “${rv[0].text}”`) : `Kind words from couples who trusted ${brand} with their wedding photography and films.`,
+      ld: [...base.ld, breadcrumb(origin, [['Home', '/'], ['Reviews', '/reviews']])],
+      body: snapshot(s, { h1: 'Kind Words from Our Couples', sections: rv.slice(0, 40).map((r) => [`${r.name}${r.location ? `, ${r.location}` : ''}`, r.text]) }),
+    };
+  }
+  // Private client pages: never indexed.
+  if (/^\/(q|client|gallery)\//.test(path)) return { ...base, status: 200, title: s.siteName, description: '', noindex: true, ld: [], body: '' };
   if (path.startsWith('/studio')) return { ...base, status: 200, title: 'Studio', description: '', noindex: true, ld: [], body: '' };
   return notFound(s);
 }
@@ -264,6 +313,9 @@ export function sitemap(origin) {
     ['/blog', today, '0.8'],
     ['/about', today, '0.6'],
     ['/contact', today, '0.7'],
+    ...(db().packages.some((p) => p.published) ? [['/packages', today, '0.8']] : []),
+    ...(db().reviews.some((r) => r.approved) ? [['/reviews', today, '0.6']] : []),
+    ...publicLocations().map((l) => [`/wedding-photographer/${l.slug}`, today, '0.8']),
     ...publishedStories().map((s) => [`/story/${s.slug}`, (s.updatedAt || today).slice(0, 10), '0.8', s]),
     ...publishedPosts().map((p) => [`/blog/${p.slug}`, (p.updatedAt || today).slice(0, 10), '0.7']),
   ];
@@ -273,7 +325,7 @@ export function sitemap(origin) {
           .slice(0, 50)
           .map((g) => photo(g.photoId))
           .filter(Boolean)
-          .map((p) => `<image:image><image:loc>${esc(origin + p.url)}</image:loc></image:image>`)
+          .map((p) => `<image:image><image:loc>${esc(abs(origin, p.url))}</image:loc></image:image>`)
           .join('')
       : '';
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -288,6 +340,9 @@ export function robots(origin) {
 Allow: /
 Disallow: /studio
 Disallow: /api/
+Disallow: /q/
+Disallow: /client/
+Disallow: /gallery/
 
 Sitemap: ${origin}/sitemap.xml
 `;

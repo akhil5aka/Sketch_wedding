@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { Badge } from '../ui';
 import { ERP } from '../../shared/erp';
@@ -79,3 +79,38 @@ export function Stat({ label, value, sub, tone }) {
     </div>
   );
 }
+
+// WhatsApp click-to-chat link (10-digit numbers get India's country code).
+export function waLink(phone, text = '') {
+  let digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length === 10) digits = '91' + digits;
+  if (digits.length === 11 && digits.startsWith('0')) digits = '91' + digits.slice(1);
+  return `https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
+}
+export const mailLink = (email, subject, body) => `mailto:${email || ''}?subject=${encodeURIComponent(subject || '')}&body=${encodeURIComponent(body || '')}`;
+
+// A client link with one-tap ways to send it.
+export function ShareBox({ url, phone, email, message, subject, children }) {
+  const [copied, setCopied] = useState(false);
+  const text = message ? `${message}\n${url}` : url;
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2">
+        <input readOnly value={url} onFocus={(e) => e.target.select()} className="min-w-0 flex-1 rounded border border-stone-300 bg-stone-50 px-2 py-1.5 font-mono text-xs" />
+        <button type="button" className="shrink-0 rounded border border-stone-300 px-2.5 py-1.5 text-xs hover:bg-stone-50" onClick={() => navigator.clipboard?.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })}>{copied ? 'Copied ✓' : 'Copy'}</button>
+      </div>
+      <div className="flex flex-wrap gap-2 text-xs">
+        <a className="rounded bg-emerald-600 px-2.5 py-1.5 font-medium text-white hover:bg-emerald-700" href={phone ? waLink(phone, text) : `https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+        <a className="rounded border border-stone-300 px-2.5 py-1.5 hover:bg-stone-50" href={mailLink(email, subject, text)}>Email</a>
+        <a className="rounded border border-stone-300 px-2.5 py-1.5 hover:bg-stone-50" href={url} target="_blank" rel="noreferrer">Open ↗</a>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// The signed-in admin user ({ user, name, role }), set by AdminApp.
+export const MeContext = createContext({ role: 'owner' });
+export const useMe = () => useContext(MeContext);
+
+export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;

@@ -57,30 +57,38 @@ export async function loadLogo(url) {
 const shortDate = (v) => (v ? new Date(v + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 const label = (t) => ({ text: t.toUpperCase(), fontSize: 7.5, characterSpacing: 1.5, color: MUTED, margin: [0, 0, 0, 4] });
 
-export async function quotePdf(q, totals, s, logo) {
-  const money = (n) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: s.currency || 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 }).format(n || 0);
+const moneyFor = (s) => (n) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: s.currency || 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 }).format(n || 0);
+
+const tableLayout = {
+  hLineWidth: (i, node) => (i === 0 || i === 1 || i === node.table.body.length ? 0.8 : 0.4),
+  hLineColor: (i) => (i <= 1 ? '#a8a29e' : '#e7e5e4'),
+  vLineWidth: () => 0,
+  paddingTop: () => 7,
+  paddingBottom: () => 7,
+  paddingLeft: (i) => (i === 0 ? 0 : 6),
+  paddingRight: (i, node) => (i === node.table.widths.length - 1 ? 0 : 6),
+};
+const head = (cols) => cols.map((t, i) => ({ text: t.toUpperCase(), fontSize: 7.5, characterSpacing: 1, color: MUTED, bold: true, alignment: i ? 'right' : 'left' }));
+
+// Shared A4 layout: letterhead, document number, two party columns, an items
+// table, totals, extra content and text blocks.
+function buildDoc(s, logo, { kind, number, meta = [], parties = [], items, totalRows = [], extra = [], blocks = [], thanks, title }) {
+  const money = moneyFor(s);
   const name = s.legalName || s.siteName || '';
   const contact = [s.businessAddress, [s.phone, s.email].filter(Boolean).join('  ·  '), s.gstin ? `GSTIN: ${s.gstin}` : ''].filter(Boolean).join('\n');
-
   const brand = logo
     ? { stack: [{ image: `data:image/${logo[0] === 0x89 ? 'png' : 'jpeg'};base64,${logo.toString('base64')}`, fit: [170, 60] }, { text: contact, fontSize: 8.5, color: MUTED, lineHeight: 1.35, margin: [0, 8, 0, 0] }] }
     : { stack: [{ text: name.toUpperCase(), fontSize: 17, characterSpacing: 4, color: INK }, { text: contact, fontSize: 8.5, color: MUTED, lineHeight: 1.35, margin: [0, 8, 0, 0] }] };
-
-  const row = (l, v, opts = {}) => [{ text: l, color: opts.bold ? INK : MUTED, bold: opts.bold, fontSize: opts.bold ? 11 : 9.5 }, { text: v, alignment: 'right', bold: opts.bold, fontSize: opts.bold ? 11 : 9.5 }];
-  const totalRows = [row('Subtotal', money(totals.subtotal))];
-  if (totals.discount > 0) totalRows.push(row('Discount', `− ${money(totals.discount)}`));
-  if (q.taxRate > 0) totalRows.push(row(`GST ${q.taxRate}%`, money(totals.tax)));
-  totalRows.push(row('Total', money(totals.total), { bold: true }));
-
-  const block = (title, body) => (body ? [{ ...label(title), margin: [0, 18, 0, 4] }, { text: body, fontSize: 9.5, lineHeight: 1.35, color: '#44403c' }] : []);
+  const row = (l, v, bold) => [{ text: l, color: bold ? INK : MUTED, bold, fontSize: bold ? 11 : 9.5 }, { text: v, alignment: 'right', bold, fontSize: bold ? 11 : 9.5 }];
+  const block = (t, body) => (body ? [{ ...label(t), margin: [0, 18, 0, 4] }, { text: body, fontSize: 9.5, lineHeight: 1.35, color: '#44403c' }] : []);
 
   const doc = {
     pageSize: 'A4',
     pageMargins: [46, 46, 46, 56],
-    info: { title: `Quotation ${q.number}`, author: name, subject: q.title },
+    info: { title: `${title || kind} ${number}`, author: name },
     defaultStyle: { font: 'Roboto', fontSize: 10, color: INK },
     footer: (page, pages) => ({
-      columns: [{ text: name, color: MUTED }, { text: pages > 1 ? `${q.number}  ·  page ${page} of ${pages}` : q.number, alignment: 'right', color: MUTED }],
+      columns: [{ text: name, color: MUTED }, { text: pages > 1 ? `${number}  ·  page ${page} of ${pages}` : number, alignment: 'right', color: MUTED }],
       fontSize: 7.5,
       margin: [46, 20, 46, 0],
     }),
@@ -92,58 +100,41 @@ export async function quotePdf(q, totals, s, logo) {
             width: 'auto',
             alignment: 'right',
             stack: [
-              { text: 'QUOTATION', fontSize: 8, characterSpacing: 3, color: MUTED },
-              { text: q.number, fontSize: 15, bold: true, margin: [0, 3, 0, 4] },
-              { text: `Issued ${shortDate(q.issueDate)}`, fontSize: 8.5, color: MUTED },
-              q.validUntil ? { text: `Valid until ${shortDate(q.validUntil)}`, fontSize: 8.5, color: MUTED } : '',
+              { text: kind, fontSize: 8, characterSpacing: 3, color: MUTED },
+              { text: number, fontSize: 15, bold: true, margin: [0, 3, 0, 4] },
+              ...meta.filter(Boolean).map((m) => ({ text: m, fontSize: 8.5, color: MUTED })),
             ],
           },
         ],
       },
       { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 503, y2: 0, lineWidth: 0.6, lineColor: LINE }], margin: [0, 16, 0, 16] },
       {
-        columns: [
-          { stack: [label('Prepared for'), { text: q.client.name || '', bold: true }, { text: [q.client.address, q.client.phone, q.client.email].filter(Boolean).join('\n'), fontSize: 9.5, color: '#57534e', lineHeight: 1.3 }] },
-          { stack: [label('Event'), { text: q.title || '', bold: true }, q.eventDate ? { text: shortDate(q.eventDate), fontSize: 9.5, color: '#57534e' } : ''] },
-        ],
+        columns: parties.map(([l, t, lines]) => ({ stack: [label(l), { text: t || '', bold: true }, { text: lines.filter(Boolean).join('\n'), fontSize: 9.5, color: '#57534e', lineHeight: 1.3 }] })),
         columnGap: 24,
         margin: [0, 0, 0, 20],
       },
-      {
+      items && {
         table: {
           headerRows: 1,
           widths: ['*', 34, 80, 86],
           body: [
-            ['Description', 'Qty', 'Rate', 'Amount'].map((t, i) => ({ text: t.toUpperCase(), fontSize: 7.5, characterSpacing: 1, color: MUTED, bold: true, alignment: i ? 'right' : 'left' })),
-            ...q.items.map((i) => [
-              { text: i.description || '' },
-              { text: String(i.qty), alignment: 'right' },
-              { text: money(i.rate), alignment: 'right' },
-              { text: money(i.qty * i.rate), alignment: 'right' },
-            ]),
+            head(['Description', 'Qty', 'Rate', 'Amount']),
+            ...items.map((i) => [{ text: i.description || '' }, { text: String(i.qty), alignment: 'right' }, { text: money(i.rate), alignment: 'right' }, { text: money(i.qty * i.rate), alignment: 'right' }]),
           ],
         },
-        layout: {
-          hLineWidth: (i, node) => (i === 0 || i === 1 || i === node.table.body.length ? 0.8 : 0.4),
-          hLineColor: (i) => (i <= 1 ? '#a8a29e' : '#e7e5e4'),
-          vLineWidth: () => 0,
-          paddingTop: () => 7,
-          paddingBottom: () => 7,
-          paddingLeft: (i) => (i === 0 ? 0 : 6),
-          paddingRight: (i, node) => (i === node.table.widths.length - 1 ? 0 : 6),
-        },
+        layout: tableLayout,
       },
-      {
+      totalRows.length && {
         columns: [
           { width: '*', text: '' },
           {
             width: 220,
-            table: { widths: ['*', 'auto'], body: totalRows },
+            table: { widths: ['*', 'auto'], body: totalRows.map(([l, v, b]) => row(l, v, b)) },
             layout: {
-              hLineWidth: (i, node) => (i === node.table.body.length - 1 ? 1.4 : 0),
+              hLineWidth: (i, node) => (node.table.body[i]?.[0]?.bold ? 1.4 : 0),
               hLineColor: () => INK,
               vLineWidth: () => 0,
-              paddingTop: (i, node) => (i === node.table.body.length - 1 ? 7 : 3),
+              paddingTop: (i, node) => (node.table.body[i]?.[0]?.bold ? 7 : 3),
               paddingBottom: () => 3,
               paddingLeft: () => 0,
               paddingRight: () => 0,
@@ -153,11 +144,91 @@ export async function quotePdf(q, totals, s, logo) {
         margin: [0, 12, 0, 0],
         unbreakable: true,
       },
-      ...block('Notes', q.notes),
-      ...block('Terms', q.terms),
-      ...block('Payment details', s.bankDetails),
-      { text: 'Thank you for considering us for your celebration.', italics: true, alignment: 'center', color: GOLD, fontSize: 11, margin: [0, 34, 0, 0] },
-    ],
+      ...extra,
+      ...blocks.flatMap(([t, body]) => block(t, body)),
+      thanks && { text: thanks, italics: true, alignment: 'center', color: GOLD, fontSize: 11, margin: [0, 34, 0, 0] },
+    ].filter(Boolean),
   };
   return pdfmake.createPdf(doc).getBuffer();
+}
+
+function totalsRows(money, totals, taxRate, opts = {}) {
+  const rows = [['Subtotal', money(totals.subtotal)]];
+  if (totals.discount > 0) rows.push(['Discount', `− ${money(totals.discount)}`]);
+  if (taxRate > 0) rows.push([`GST ${taxRate}%`, money(totals.tax)]);
+  rows.push(['Total', money(totals.total), !opts.paid]);
+  if (opts.paid !== undefined) {
+    rows.push(['Paid', `− ${money(opts.paid)}`]);
+    rows.push(['Balance due', money(Math.max(0, totals.total - opts.paid)), true]);
+  }
+  return rows;
+}
+
+export function quotePdf(q, totals, s, logo) {
+  const money = moneyFor(s);
+  return buildDoc(s, logo, {
+    kind: 'QUOTATION',
+    title: 'Quotation',
+    number: q.number,
+    meta: [`Issued ${shortDate(q.issueDate)}`, q.validUntil && `Valid until ${shortDate(q.validUntil)}`, q.acceptedAt && `Accepted ${shortDate(q.acceptedAt.slice(0, 10))}${q.acceptedBy ? ` by ${q.acceptedBy}` : ''}`],
+    parties: [
+      ['Prepared for', q.client.name, [q.client.address, q.client.phone, q.client.email]],
+      ['Event', q.title, [q.eventDate && shortDate(q.eventDate)]],
+    ],
+    items: q.items,
+    totalRows: totalsRows(money, totals, q.taxRate),
+    blocks: [['Notes', q.notes], ['Terms', q.terms], ['Payment details', s.bankDetails]],
+    thanks: 'Thank you for considering us for your celebration.',
+  });
+}
+
+// inv: { number, date, booking, items, totals, taxRate, payments: [{date, amount, method, receiptNo}] }
+export function invoicePdf(inv, s, logo) {
+  const money = moneyFor(s);
+  const b = inv.booking;
+  const paid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
+  const events = b.events.filter((e) => e.date).map((e) => `${e.name}: ${shortDate(e.date)}${e.venue ? `, ${e.venue}` : ''}`);
+  return buildDoc(s, logo, {
+    kind: 'INVOICE',
+    title: 'Invoice',
+    number: inv.number,
+    meta: [`Date ${shortDate(inv.date)}`, `Booking ${b.code}`],
+    parties: [
+      ['Billed to', b.client.name, [b.client.address, b.client.phone, b.client.email]],
+      ['For', b.title, events],
+    ],
+    items: inv.items,
+    totalRows: totalsRows(money, inv.totals, inv.taxRate, { paid }),
+    extra: inv.payments.length
+      ? [
+          { ...label('Payments received'), margin: [0, 22, 0, 6] },
+          {
+            table: {
+              headerRows: 1,
+              widths: ['*', 90, 90, 86],
+              body: [head(['Date', 'Method', 'Receipt', 'Amount']), ...inv.payments.map((p) => [shortDate(p.date), { text: p.method || '', alignment: 'right' }, { text: p.receiptNo || '', alignment: 'right' }, { text: money(p.amount), alignment: 'right' }])],
+            },
+            layout: tableLayout,
+          },
+        ]
+      : [],
+    blocks: [['Payment details', s.bankDetails]],
+    thanks: 'Thank you for letting us be part of your celebration.',
+  });
+}
+
+export function receiptPdf(t, b, s, logo, balanceAfter) {
+  const money = moneyFor(s);
+  return buildDoc(s, logo, {
+    kind: 'PAYMENT RECEIPT',
+    title: 'Receipt',
+    number: t.receiptNo,
+    meta: [`Date ${shortDate(t.date)}`, b && `Booking ${b.code}`],
+    parties: [
+      ['Received from', b?.client.name || '', [b?.client.phone, b?.client.email]],
+      ['For', b?.title || t.note || 'Payment', [t.method && `Paid by ${t.method}`, t.note && t.note !== b?.title ? t.note : '']],
+    ],
+    totalRows: [['Amount received', money(t.amount), true], ...(b ? [['Balance remaining', money(balanceAfter)]] : [])],
+    thanks: 'Thank you!',
+  });
 }

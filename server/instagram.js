@@ -9,13 +9,9 @@
 // The access token comes from the admin panel (stored in the database, never
 // sent back to the browser) or from INSTAGRAM_ACCESS_TOKEN. Long-lived tokens
 // last 60 days; this module renews them weekly.
-import fs from 'node:fs';
-import path from 'node:path';
-import crypto from 'node:crypto';
-import { imageSize } from 'image-size';
-import { db, save, refresh, newId, uniqueSlug, UPLOAD_DIR, STORAGE } from './db.js';
-import { cloudinaryEnabled, cloudinaryUpload } from './cloudinary.js';
-import { orientationOf, STORY_CATEGORIES } from '../src/shared/sections.js';
+import { db, save, refresh, newId, uniqueSlug } from './db.js';
+import { photoFromBuffer } from './media.js';
+import { STORY_CATEGORIES } from '../src/shared/sections.js';
 
 const GRAPH = (process.env.INSTAGRAM_GRAPH_URL || 'https://graph.instagram.com').replace(/\/+$/, '');
 const API_VERSION = 'v22.0';
@@ -146,41 +142,13 @@ function allowedMediaUrl(u) {
   }
 }
 
-const EXT = { jpg: '.jpg', png: '.png', webp: '.webp', gif: '.gif', avif: '.avif' };
-const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' };
-
 async function importImage(url, alt) {
   if (!allowedMediaUrl(url)) throw new Error('unexpected image host');
   const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error(`image download failed (${res.status})`);
   const buffer = Buffer.from(await res.arrayBuffer());
   if (buffer.length > MAX_IMAGE_BYTES) throw new Error('image too large');
-  const { width, height, type } = imageSize(buffer);
-  if (!width || !height || !EXT[type]) throw new Error('not an image');
-  let stored;
-  if (cloudinaryEnabled) {
-    const cloud = await cloudinaryUpload({ buffer, mimetype: MIME[type], originalname: `instagram${EXT[type]}` });
-    stored = { url: cloud.url, file: null, cloudinaryId: cloud.publicId };
-  } else if (STORAGE === 'redis' && process.env.BLOB_READ_WRITE_TOKEN) {
-    const { put } = await import('@vercel/blob');
-    const blob = await put(`instagram${EXT[type]}`, buffer, { access: 'public', addRandomSuffix: true, contentType: MIME[type] });
-    stored = { url: blob.url, file: null, blob: true };
-  } else {
-    const file = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${EXT[type]}`;
-    await fs.promises.writeFile(path.join(UPLOAD_DIR, file), buffer);
-    stored = { url: `/uploads/${file}`, file };
-  }
-  const photo = {
-    id: newId(),
-    ...stored,
-    alt: alt.slice(0, 200),
-    width,
-    height,
-    ratio: +(width / height).toFixed(4),
-    orientation: orientationOf(width / height),
-    source: 'instagram',
-    createdAt: new Date().toISOString(),
-  };
+  const photo = await photoFromBuffer(buffer, 'instagram', { alt: alt.slice(0, 200), source: 'instagram' });
   db().photos.push(photo);
   return photo;
 }

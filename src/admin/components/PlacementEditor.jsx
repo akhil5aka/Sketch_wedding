@@ -62,7 +62,7 @@ export default function PlacementEditor({ value, onChange, kind = 'gallery', max
             ✦ Auto-arrange by ratio
           </Button>
         )}
-        <span className="text-xs text-stone-500">{items.length}{max < 500 ? ` / ${max}` : ''} photos{items.length > 1 ? ' · drag thumbnails to reorder' : ''}</span>
+        <span className="text-xs text-stone-500">{items.length}{max < 500 ? ` / ${max}` : ''} photo{items.length === 1 && max >= 500 ? '' : 's'}{items.length > 1 ? ' · drag thumbnails to reorder' : ''}</span>
       </div>
 
       {items.length > 0 && (

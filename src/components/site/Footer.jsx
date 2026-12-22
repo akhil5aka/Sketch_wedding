@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { useSite } from './SiteContext';
 
 export default function Footer() {
-  const { settings: s } = useSite();
+  const { settings: s, hasPackages, hasReviews, locations } = useSite();
   const socials = [
     ['Instagram', s.instagram],
     ['Facebook', s.facebook],
@@ -18,7 +18,7 @@ export default function Footer() {
           <p className="mt-5 max-w-xs font-light leading-7">{s.quote}</p>
         </div>
         <div className="flex flex-wrap gap-x-8 gap-y-3 text-[11px] uppercase tracking-[0.25em] md:justify-center">
-          {[['/stories', 'Stories'], ['/portfolio', 'Portfolio'], ['/films', 'Films'], ['/blog', 'Blog'], ['/about', 'About'], ['/contact', 'Contact']].map(([to, l]) => (
+          {[['/stories', 'Stories'], ['/portfolio', 'Portfolio'], ['/films', 'Films'], hasPackages && ['/packages', 'Packages'], hasReviews && ['/reviews', 'Reviews'], ['/blog', 'Blog'], ['/about', 'About'], ['/contact', 'Contact']].filter(Boolean).map(([to, l]) => (
             <Link key={to} to={to} className="hover:text-gold-light">{l}</Link>
           ))}
         </div>
@@ -36,6 +36,14 @@ export default function Footer() {
           )}
         </div>
       </div>
+      {locations.length > 0 && (
+        <nav className="mx-auto mt-14 max-w-7xl text-center text-xs">
+          <p className="eyebrow mb-3 !text-gold-light">Wedding photographer in</p>
+          <p className="flex flex-wrap justify-center gap-x-5 gap-y-2 uppercase tracking-[0.2em] text-ivory/60">
+            {locations.map((l) => <Link key={l.slug} to={`/wedding-photographer/${l.slug}`} className="hover:text-gold-light">{l.name}</Link>)}
+          </p>
+        </nav>
+      )}
       <p className="mx-auto mt-16 max-w-7xl border-t border-ivory/10 pt-8 text-center text-xs tracking-widest text-ivory/40">
         © {new Date().getFullYear()} {s.siteName || 'Sketch Wedding'}. All rights reserved.
       </p>

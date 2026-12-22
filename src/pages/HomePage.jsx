@@ -11,12 +11,14 @@ import EnquiryForm from '../components/site/EnquiryForm';
 import Prose from '../components/site/Prose';
 import { Loading } from '../components/site/Status';
 import FilmReel from '../components/site/video/FilmReel';
+import { ReviewStrip } from '../components/site/Reviews';
 
 export default function HomePage() {
   const { settings: s, sections, loading } = useSite();
   const stories = useApi('/stories');
   const posts = useApi('/posts');
   const videos = useApi('/videos');
+  const reviews = useApi('/reviews');
   if (loading) return <Loading className="h-screen" />;
 
   const intro = sections['home-intro'] || [];
@@ -93,6 +95,8 @@ export default function HomePage() {
           </div>
         </section>
       )}
+
+      <ReviewStrip reviews={reviews.data} />
 
       {/* Quote */}
       {s.quote && (

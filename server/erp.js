@@ -2,11 +2,13 @@
 // income/expense transactions, calendar events, and summaries built from them.
 // Mounted under /api/admin/erp, so every route here requires the admin login.
 import express from 'express';
+import crypto from 'node:crypto';
 import { db, save, newId } from './db.js';
 import { str, text, num, oneOf, dateStr, timeStr, money } from './util.js';
 import { ERP } from '../src/shared/erp.js';
 import { DEFAULT_SETTINGS } from './seed.js';
-import { quotePdf, loadLogo } from './quotePdf.js';
+import { quotePdf, invoicePdf, receiptPdf, loadLogo } from './quotePdf.js';
+import { channelOf } from '../src/shared/erp.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => {
@@ -37,7 +39,7 @@ const clean = {
     status: oneOf(b.status, ERP.bookingStatuses.map((s) => s.id), 'booked'),
     packageName: str(b.packageName, 200),
     amount: money(b.amount),
-    events: list(b.events, 30).map((e) => ({ id: idOrNew(e.id), name: str(e.name, 100) || 'Event', date: dateStr(e.date), time: timeStr(e.time), venue: str(e.venue, 200) })),
+    events: list(b.events, 30).map((e) => ({ id: idOrNew(e.id), name: str(e.name, 100) || 'Event', date: dateStr(e.date), time: timeStr(e.time), venue: str(e.venue, 200), crew: str(e.crew, 300) })),
     deliverables: list(b.deliverables, 50).map((d) => {
       const status = oneOf(d.status, ERP.deliverableStatuses.map((s) => s.id), 'pending');
       return {
@@ -51,6 +53,7 @@ const clean = {
       };
     }),
     notes: text(b.notes, 10000),
+    source: str(b.source, 60),
     quoteId: typeof b.quoteId === 'string' ? b.quoteId.slice(0, 64) : null,
     enquiryId: typeof b.enquiryId === 'string' ? b.enquiryId.slice(0, 64) : null,
   }),
@@ -131,6 +134,113 @@ const decorate = {
   events: (e) => e,
 };
 
+/* ----------------------------- shared helpers ----------------------------- */
+
+export const token = () => crypto.randomBytes(18).toString('base64url');
+
+// Accepted quote -> booking (client, amount and event date carried over).
+export function convertQuote(q, extra = {}) {
+  const existing = q.bookingId && db().bookings.find((b) => b.id === q.bookingId);
+  if (existing) return existing;
+  const e = db().enquiries.find((x) => x.id === q.enquiryId);
+  const b = {
+    id: newId(),
+    ...clean.bookings({
+      title: q.client.name ? `${q.client.name}${/wedding/i.test(q.client.name) ? '' : ' Wedding'}` : q.title,
+      client: q.client,
+      status: 'booked',
+      amount: quoteTotals(q).total,
+      packageName: q.title,
+      events: q.eventDate ? [{ name: 'Wedding', date: q.eventDate, venue: e?.location || '' }] : [],
+      deliverables: ERP.defaultDeliverables.map(({ title, days }) => ({ title, dueDate: q.eventDate ? addDays(q.eventDate, days) : '' })),
+      source: e ? channelOf(e) : '',
+      quoteId: q.id,
+      enquiryId: q.enquiryId,
+    }),
+    ...extra,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  db().bookings.push(b);
+  q.status = 'accepted';
+  q.bookingId = b.id;
+  save();
+  return b;
+}
+
+export function recordPayment({ bookingId, amount, method, note, date, ref }) {
+  const t = {
+    id: newId(),
+    ...clean.transactions({ type: 'income', amount, date: date || today(), category: 'Booking payment', method, bookingId, note }),
+    ...(ref ? { ref } : {}),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  t.receiptNo = nextNumber('RCPT', db().transactions, 'receiptNo');
+  db().transactions.push(t);
+  save();
+  return t;
+}
+
+export const bookingTotals = (b) => bookingMoney(b);
+
+// The invoice for a booking: the accepted quotation's lines when there is
+// one, otherwise one line for the package. Numbered on first use.
+export function invoiceFor(b) {
+  const d = db();
+  if (!b.invoiceNumber) {
+    b.invoiceNumber = nextNumber('INV', d.bookings, 'invoiceNumber');
+    b.invoiceDate = today();
+    save();
+  }
+  const q = b.quoteId && d.quotes.find((x) => x.id === b.quoteId);
+  const fromQuote = q && Math.abs(quoteTotals(q).total - b.amount) < 1;
+  const items = fromQuote ? q.items : [{ description: b.packageName || b.title, qty: 1, rate: b.amount }];
+  const taxRate = fromQuote ? q.taxRate : 0;
+  const totals = fromQuote ? quoteTotals(q) : { subtotal: b.amount, discount: 0, taxable: b.amount, tax: 0, total: b.amount };
+  const payments = d.transactions
+    .filter((t) => t.type === 'income' && t.bookingId === b.id)
+    .sort((x, y) => x.date.localeCompare(y.date))
+    .map((t) => ({ id: t.id, date: t.date, amount: t.amount, method: t.method, receiptNo: receiptNumber(t) }));
+  return { number: b.invoiceNumber, date: b.invoiceDate, booking: b, items, totals, taxRate, payments };
+}
+
+export function receiptNumber(t) {
+  if (!t.receiptNo) {
+    const d = db();
+    // Number older payments in date order, so receipts read chronologically.
+    for (const x of d.transactions.filter((i) => i.type === 'income' && !i.receiptNo).sort((a, b) => a.date.localeCompare(b.date))) {
+      x.receiptNo = nextNumber('RCPT', d.transactions, 'receiptNo');
+    }
+    save();
+  }
+  return t.receiptNo;
+}
+
+const settingsNow = () => ({ ...DEFAULT_SETTINGS, ...db().settings });
+const fileName = (...parts) => parts.join('-').replace(/[^\w.-]+/g, '-').replace(/-+/g, '-') + '.pdf';
+const sendPdf = (res, buf, name, inline) => {
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${name}"`, 'Cache-Control': 'no-store' });
+  res.end(buf);
+};
+const logoNow = (s) => loadLogo(db().photos.find((p) => p.id === s.logoId)?.url);
+
+export async function sendQuote(res, q, inline) {
+  const s = settingsNow();
+  sendPdf(res, await quotePdf(q, quoteTotals(q), s, await logoNow(s)), fileName('Quotation', q.number, q.client.name || 'client'), inline);
+}
+export async function sendInvoice(res, b, inline) {
+  const s = settingsNow();
+  sendPdf(res, await invoicePdf(invoiceFor(b), s, await logoNow(s)), fileName('Invoice', b.invoiceNumber || '', b.client.name || b.title), inline);
+}
+export async function sendReceipt(res, t, inline) {
+  const s = settingsNow();
+  receiptNumber(t);
+  const b = db().bookings.find((x) => x.id === t.bookingId);
+  const paidUpTo = b ? db().transactions.filter((x) => x.type === 'income' && x.bookingId === b.id && (x.date < t.date || (x.date === t.date && x.receiptNo <= t.receiptNo))).reduce((sum, x) => sum + x.amount, 0) : 0;
+  sendPdf(res, await receiptPdf(t, b, s, await logoNow(s), b ? Math.max(0, b.amount - paidUpTo) : 0), fileName('Receipt', t.receiptNo, b?.client.name || ''), inline);
+}
+
 /* ----------------------------- router ----------------------------- */
 
 export function erpRouter() {
@@ -146,6 +256,7 @@ export function erpRouter() {
     r.post(`/${name}`, (req, res) => {
       const x = { id: newId(), ...clean[name](req.body || {}), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       if (name === 'transactions' && !x.amount) return res.status(400).json({ error: 'Enter an amount greater than zero.' });
+      if (name === 'transactions' && x.type === 'income') x.receiptNo = nextNumber('RCPT', coll(), 'receiptNo');
       coll().push(x);
       save();
       res.status(201).json(decorate[name](x));
@@ -171,17 +282,11 @@ export function erpRouter() {
     });
   }
 
-  // Accepted quote -> booking (client, amount and event date carried over).
   r.get('/quotes/:id/pdf', async (req, res, next) => {
     try {
       const q = db().quotes.find((x) => x.id === req.params.id);
       if (!q) return res.status(404).json({ error: 'Not found' });
-      const s = { ...DEFAULT_SETTINGS, ...db().settings };
-      const logo = await loadLogo(db().photos.find((p) => p.id === s.logoId)?.url);
-      const pdf = await quotePdf(q, quoteTotals(q), s, logo);
-      const file = `Quotation-${q.number}-${(q.client.name || 'client').replace(/[^\w]+/g, '-')}.pdf`.replace(/-+/g, '-');
-      res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `${req.query.inline ? 'inline' : 'attachment'}; filename="${file}"`, 'Cache-Control': 'no-store' });
-      res.end(pdf);
+      await sendQuote(res, q, req.query.inline);
     } catch (err) {
       next(err);
     }
@@ -190,29 +295,83 @@ export function erpRouter() {
   r.post('/quotes/:id/convert', (req, res) => {
     const q = db().quotes.find((i) => i.id === req.params.id);
     if (!q) return res.status(404).json({ error: 'Not found' });
-    if (q.bookingId && bookingExists(q.bookingId)) return res.json(decorate.bookings(db().bookings.find((b) => b.id === q.bookingId)));
-    const venue = db().enquiries.find((e) => e.id === q.enquiryId)?.location || '';
-    const b = {
-      id: newId(),
-      ...clean.bookings({
-        title: q.client.name ? `${q.client.name}${/wedding/i.test(q.client.name) ? '' : ' Wedding'}` : q.title,
-        client: q.client,
-        status: 'booked',
-        amount: quoteTotals(q).total,
-        packageName: q.title,
-        events: q.eventDate ? [{ name: 'Wedding', date: q.eventDate, venue }] : [],
-        deliverables: ERP.defaultDeliverables.map(({ title, days }) => ({ title, dueDate: q.eventDate ? addDays(q.eventDate, days) : '' })),
-        quoteId: q.id,
-        enquiryId: q.enquiryId,
-      }),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    db().bookings.push(b);
-    q.status = 'accepted';
-    q.bookingId = b.id;
+    const existed = q.bookingId && bookingExists(q.bookingId);
+    const b = convertQuote(q);
+    res.status(existed ? 200 : 201).json(decorate.bookings(b));
+  });
+
+  // Client links: a quotation page the client can accept, and a booking page
+  // (client portal) with payments, documents, galleries and a review form.
+  r.post('/quotes/:id/share', (req, res) => {
+    const q = db().quotes.find((i) => i.id === req.params.id);
+    if (!q) return res.status(404).json({ error: 'Not found' });
+    q.shareToken ||= token();
+    if (q.status === 'draft') q.status = 'sent';
     save();
-    res.status(201).json(decorate.bookings(b));
+    res.json(decorate.quotes(q));
+  });
+  r.post('/bookings/:id/portal', (req, res) => {
+    const b = db().bookings.find((i) => i.id === req.params.id);
+    if (!b) return res.status(404).json({ error: 'Not found' });
+    b.portalToken ||= token();
+    save();
+    res.json({ portalToken: b.portalToken });
+  });
+
+  r.get('/bookings/:id/invoice', async (req, res, next) => {
+    try {
+      const b = db().bookings.find((i) => i.id === req.params.id);
+      if (!b) return res.status(404).json({ error: 'Not found' });
+      await sendInvoice(res, b, req.query.inline);
+    } catch (err) {
+      next(err);
+    }
+  });
+  r.get('/transactions/:id/receipt', async (req, res, next) => {
+    try {
+      const t = db().transactions.find((i) => i.id === req.params.id && i.type === 'income');
+      if (!t) return res.status(404).json({ error: 'Not found' });
+      await sendReceipt(res, t, req.query.inline);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Payments a client reported through their page (UPI), waiting for a check.
+  r.get('/claims', (_req, res) => {
+    const d = db();
+    res.json(d.claims.map((c) => ({ ...c, booking: d.bookings.find((b) => b.id === c.bookingId)?.title || '(deleted booking)' })));
+  });
+  r.post('/claims/:id/:action', (req, res) => {
+    const c = db().claims.find((i) => i.id === req.params.id);
+    if (!c || c.status !== 'pending') return res.status(404).json({ error: 'Not found' });
+    if (req.params.action === 'confirm') {
+      const t = recordPayment({ bookingId: c.bookingId, amount: money(req.body?.amount) || c.amount, method: c.method || 'UPI', note: c.reference ? `Ref ${c.reference}` : 'Reported by client', date: dateStr(req.body?.date) || c.date || today() });
+      c.status = 'confirmed';
+      c.transactionId = t.id;
+    } else if (req.params.action === 'reject') c.status = 'rejected';
+    else return res.status(400).json({ error: 'Unknown action' });
+    c.decidedAt = new Date().toISOString();
+    save();
+    res.json(c);
+  });
+
+  // Where enquiries and bookings come from.
+  r.get('/sources', (req, res) => {
+    const year = num(req.query.year, 2000, 2100, new Date().getFullYear());
+    const d = db();
+    const rows = {};
+    const at = (k) => (rows[k] ||= { source: k, enquiries: 0, bookings: 0, revenue: 0 });
+    for (const e of d.enquiries) if (e.createdAt?.startsWith(String(year))) at(channelOf(e)).enquiries++;
+    for (const b of d.bookings) {
+      if (b.status === 'cancelled' || b.status === 'enquiry') continue;
+      if (!(b.createdAt || '').startsWith(String(year))) continue;
+      const e = b.enquiryId && d.enquiries.find((x) => x.id === b.enquiryId);
+      const r2 = at(b.source || (e ? channelOf(e) : 'Not recorded'));
+      r2.bookings++;
+      r2.revenue += b.amount;
+    }
+    res.json({ year, rows: Object.values(rows).sort((a, b) => b.bookings - a.bookings || b.enquiries - a.enquiries) });
   });
 
   // Everything dated, for the calendar.
@@ -269,7 +428,8 @@ export function erpRouter() {
   });
 
   // Dashboard digest.
-  r.get('/overview', (_req, res) => {
+  r.get('/overview', (req, res) => {
+    const owner = req.user?.role === 'owner';
     const d = db();
     const t0 = today();
     const in14 = addDays(t0, 14);
@@ -289,9 +449,10 @@ export function erpRouter() {
       shoots,
       deliveries,
       tasks,
-      monthIncome: monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0),
-      monthExpense: monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0),
-      outstanding,
+      // Money figures are for the owner only.
+      monthIncome: owner ? monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0) : null,
+      monthExpense: owner ? monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0) : null,
+      outstanding: owner ? outstanding : null,
       openQuotes: d.quotes.filter((q) => q.status === 'sent').length,
     });
   });
