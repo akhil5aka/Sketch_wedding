@@ -14,6 +14,7 @@ import { convertQuote, recordPayment, bookingTotals, invoiceFor, sendQuote, send
 import { notify } from './notify.js';
 import { photoOut, openPhoto, clientFileInfo, attachment, localPhotoPath } from './media.js';
 import { writeZip } from './zip.js';
+import { S3, s3DownloadUrl } from './s3.js';
 import { signKey, verifyKey, verifyPassword } from './auth.js';
 
 const settings = () => ({ ...DEFAULT_SETTINGS, ...db().settings });
@@ -394,6 +395,13 @@ export function clientRouter() {
         // Clients only ever get the public file: a WebP for photos uploaded with originals.
         const info = clientFileInfo(single, `${base}-${single.id.slice(0, 6)}`);
         res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name), 'Cache-Control': 'private, no-cache' });
+        // S3 / R2: straight from storage with the right file name (the public URL can't set one).
+        if (single.s3Key) {
+          res.set('Cache-Control', 'private, no-store');
+          res.removeHeader('Content-Disposition');
+          res.removeHeader('Content-Type');
+          return res.redirect(302, s3DownloadUrl(single.s3Bucket || S3.bucket, single.s3Key, attachment(info.name)));
+        }
         // Local files: sendFile gives Content-Length, Range (resumable downloads) and ETag.
         const local = localPhotoPath(single);
         if (local) return res.sendFile(local, { cacheControl: false, dotfiles: 'allow' }, (err) => err && !res.headersSent && next(err));

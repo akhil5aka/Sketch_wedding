@@ -3,7 +3,9 @@
 import express from 'express';
 import { db, save, newId, slugify } from './db.js';
 import { str, text, num, bool, dateStr, money } from './util.js';
-import { galleryUpload, galleryPhotoFromUpload, removePhotoFile, photoOut, openOriginal, originalInfo, attachment, mapLimit, IMAGE_CONCURRENCY, previewsFor, canHavePreviews, localOriginalPath } from './media.js';
+import { galleryUpload, galleryPhotoFromUpload, removePhotoFile, photoOut, openOriginal, originalInfo, attachment, mapLimit, IMAGE_CONCURRENCY, previewsFor, canHavePreviews, localOriginalPath, galleryStorage } from './media.js';
+import { directRoutes } from './direct.js';
+import { S3, s3DownloadUrl } from './s3.js';
 import { writeZip } from './zip.js';
 import { hashPassword } from './auth.js';
 import { token } from './erp.js';
@@ -213,6 +215,8 @@ export function adminExtras({ originFor }) {
     if (created.length) save();
     res.status(created.length ? 201 : 400).json({ created, failed, error: created.length ? undefined : 'No valid images were uploaded.' });
   });
+  // Direct uploads: the browser sends files straight to storage (see direct.js).
+  directRoutes(r, gallery);
   // Backfill preview sizes for photos uploaded before they existed. Idempotent;
   // stops after ~20 s (serverless time limits) and reports what is left.
   r.post('/galleries/:id/previews', async (req, res) => {
@@ -260,6 +264,12 @@ export function adminExtras({ originFor }) {
       if (!p) return res.status(404).json({ error: 'Not found' });
       const info = originalInfo(p, `${g.title.replace(/[^\w -]+/g, '').trim() || 'gallery'}-${p.id.slice(0, 6)}`);
       res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name), 'Cache-Control': 'private, no-store' });
+      // S3 / R2: the browser downloads straight from storage (short-lived signed link).
+      if (p.original?.s3Key) {
+        res.removeHeader('Content-Disposition');
+        res.removeHeader('Content-Type');
+        return res.redirect(302, s3DownloadUrl(p.original.s3Bucket || S3.privateBucket, p.original.s3Key, attachment(info.name)));
+      }
       // Local files: sendFile gives Content-Length, Range (resumable downloads) and ETag.
       const local = localOriginalPath(p);
       if (local) return res.sendFile(local, { cacheControl: false, dotfiles: 'allow' }, (err) => err && !res.headersSent && next(err));
@@ -409,6 +419,7 @@ export function adminExtras({ originFor }) {
       email: emailEnabled ? { to: to.replace(/^(.).*(@.*)$/, '$1…$2') } : null,
       razorpay: razorpayEnabled,
       cloudinary: cloudinaryEnabled,
+      galleryStorage: galleryStorage(),
       database: STORAGE,
       instagram: Boolean(d().meta?.instagram?.token || process.env.INSTAGRAM_ACCESS_TOKEN),
     });

@@ -86,6 +86,40 @@ Every couple gets private links (unguessable, not indexed by search engines), re
 
 **Availability.** The enquiry form checks the chosen date against your bookings (**Shoots you can take on one day**) and tells the couple straight away if it is taken.
 
+## Gallery storage for big photos (Cloudflare R2)
+
+Gallery uploads go **straight from the browser to storage**: the browser makes the clients' WebP and preview sizes itself and uploads every file in parallel, while the server only signs the uploads and records the photos. So a batch of 100–200 photos of 30–60 MB is limited by your internet upload speed, not by the server (Render's free plan has 0.1 CPU).
+
+Where the photos are stored is picked automatically: **R2/S3** when set up (below), else **Cloudinary** (`CLOUDINARY_URL`), else Vercel Blob, else the server's disk. `GALLERY_STORAGE=s3|cloudinary|blob|local` forces one. Cloudinary's free plan refuses files over **10 MB** (`CLOUDINARY_MAX_MB`), so bigger originals are rejected up front with a message; use R2 for real shoots. R2 has 10 GB free and no download fees.
+
+1. Cloudflare dashboard → **R2** → create **two buckets**, e.g. `sketch-wedding-public` (clients' WebPs) and `sketch-wedding-originals` (your originals; keep it private).
+2. Open the public bucket → **Settings → Public access**: allow the `r2.dev` subdomain or connect a custom domain (e.g. `photos.yourdomain.com`). That URL is `S3_PUBLIC_URL`.
+3. On **both** buckets → **Settings → CORS policy**, add (with your site's address):
+   ```json
+   [
+     {
+       "AllowedOrigins": ["https://www.yourdomain.com", "http://localhost:5173"],
+       "AllowedMethods": ["PUT", "GET", "HEAD"],
+       "AllowedHeaders": ["content-type", "cache-control"],
+       "ExposeHeaders": ["ETag"],
+       "MaxAgeSeconds": 3600
+     }
+   ]
+   ```
+4. R2 → **Manage API tokens** → create a token with **Object Read & Write** on these two buckets. Note the Access Key ID, Secret Access Key and the S3 endpoint `https://<account-id>.r2.cloudflarestorage.com`.
+5. Set the environment variables (Render → Environment):
+
+| Variable | Value |
+|---|---|
+| `S3_ENDPOINT` | `https://<account-id>.r2.cloudflarestorage.com` |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | from the API token |
+| `S3_BUCKET` | the public bucket |
+| `S3_PRIVATE_BUCKET` | the private bucket for originals |
+| `S3_PUBLIC_URL` | the public bucket's URL (`https://pub-….r2.dev` or your domain) |
+| `S3_REGION` | optional, default `auto` (set e.g. `us-east-1` for AWS S3) |
+
+Without `S3_PRIVATE_BUCKET` the originals go into the public bucket under `originals/…`: their names are random and never shown to clients, but anyone with an exact link could open them, so a separate private bucket is strongly recommended. Backblaze B2 and AWS S3 work the same way (path-style S3 API). Photos already uploaded stay where they are; downloads of originals and single client photos come straight from R2 through short-lived signed links, ZIPs are still built by the server. `GALLERY_MAX_MB` (default 80) caps one original.
+
 ## Reminders, alerts & email
 
 **Reminders & alerts** lists, each day, who to nudge with the message already written (WhatsApp or email): advance or balance due, shoots today/tomorrow (also to the crew), deliveries due, review requests after delivery, quotes about to expire or not answered. Alerts show everything clients did on the site. With `SMTP_URL` set (e.g. a Gmail app password: `smtps://you%40gmail.com:APP_PASSWORD@smtp.gmail.com:465`) alerts are also emailed to `NOTIFY_EMAIL` (or the site email), with a morning summary at 8 am (`TZ_STUDIO`, default Asia/Kolkata).

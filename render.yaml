@@ -26,6 +26,20 @@ services:
         sync: false
       - key: CLOUDINARY_URL
         sync: false
+      # Client-gallery photos (big originals) on Cloudflare R2 / any S3 storage.
+      # See README "Gallery storage for big photos". Leave empty to use Cloudinary.
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_PRIVATE_BUCKET
+        sync: false
+      - key: S3_PUBLIC_URL
+        sync: false
       # Optional extras (leave empty to skip):
       # email alerts + morning summary, e.g. smtps://you%40gmail.com:APP_PASSWORD@smtp.gmail.com:465
       - key: SMTP_URL

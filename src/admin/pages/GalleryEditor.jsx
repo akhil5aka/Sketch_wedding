@@ -4,9 +4,8 @@ import { api } from '../../lib/api';
 import { Badge, Button, Card, Field, PageHeader, inputCls, useToast } from '../ui';
 import Toggle from '../components/Toggle';
 import { BookingSelect, ShareBox, plural, shortDate } from '../erp/util';
+import { MAX_BYTES, runUpload } from '../lib/uploadQueue';
 
-const PARALLEL = 4; // files uploading at the same time, one file per request
-const MAX_BYTES = 60 * 1024 * 1024;
 const ZIP_PART = 100;
 const isImage = (f) => f.type.startsWith('image/') || /\.tiff?$/i.test(f.name);
 const CLOUDINARY = /^https:\/\/res\.cloudinary\.com\//;
@@ -14,29 +13,15 @@ const needsPreviews = (p) => !p.variants?.length && !CLOUDINARY.test(p.url);
 // Smallest copy that still looks sharp in a ~200px grid cell on a retina screen.
 const thumb = (p) => p.variants?.find((v) => v.w >= 400)?.url || p.url;
 
-/** Uploads one file with byte progress. Resolves { status, data }; never rejects. */
-function sendFile(path, file, onProgress) {
-  return new Promise((resolve) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api' + path);
-    xhr.withCredentials = true;
-    xhr.upload.onprogress = (e) => onProgress(e.lengthComputable ? e.loaded : 0);
-    xhr.upload.onload = () => onProgress(file.size);
-    xhr.onload = () => {
-      let data = null;
-      try {
-        data = JSON.parse(xhr.responseText);
-      } catch {
-        /* not JSON */
-      }
-      resolve({ status: xhr.status, data });
-    };
-    xhr.onerror = () => resolve({ status: 0, data: null });
-    xhr.onabort = () => resolve({ status: 0, data: null });
-    const form = new FormData();
-    form.append('files', file);
-    xhr.send(form);
-  });
+function fmtBytes(n) {
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.round(n / 1024 ** 2)} MB`;
+}
+function fmtEta(s) {
+  if (s == null || !isFinite(s)) return '';
+  if (s < 60) return '~1 min left';
+  if (s < 3600) return `~${Math.round(s / 60)} min left`;
+  return `~${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min left`;
 }
 
 /** One link per zip part (the server zips 100 originals per part). */
@@ -60,7 +45,9 @@ export default function GalleryEditor({ base }) {
   const [password, setPassword] = useState('');
   const [filter, setFilter] = useState('all');
   const [previewing, setPreviewing] = useState(false);
+  const [failedUploads, setFailedUploads] = useState([]); // [{ file, name, error }] kept for "Retry failed"
   const fileRef = useRef(null);
+  const runRef = useRef(null);
   const uploading = !!progress;
 
   useEffect(() => {
@@ -92,52 +79,34 @@ export default function GalleryEditor({ base }) {
     if (progress) return;
     const all = [...files].filter(isImage);
     if (!all.length) return;
-    const failed = [];
     const tooBig = all.filter((f) => f.size > MAX_BYTES);
-    const list = all.filter((f) => f.size <= MAX_BYTES);
-    failed.push(...tooBig.map((f) => f.name));
     if (tooBig.length) toast(`${plural(tooBig.length, 'file')} over 60 MB skipped: ${tooBig.map((f) => f.name).join(', ')}`, 'error');
-
-    const totalBytes = list.reduce((n, f) => n + f.size, 0) || 1;
-    const sent = list.map(() => 0);
-    let done = 0;
-    let shown413 = false;
-    const report = () => {
-      const bytes = sent.reduce((a, b) => a + b, 0);
-      setProgress({ done, total: list.length, pct: Math.min(100, Math.round((bytes / totalBytes) * 100)), sentAll: bytes >= totalBytes });
-    };
-    if (list.length) report();
-
-    let next = 0;
-    const worker = async () => {
-      while (next < list.length) {
-        const i = next++;
-        const f = list[i];
-        const { status, data } = await sendFile(`/admin/galleries/${id}/photos`, f, (b) => {
-          sent[i] = b;
-          report();
-        });
-        sent[i] = f.size;
-        if (status >= 200 && status < 300 && data) {
-          const created = data.created || [];
-          if (created.length) setG((x) => ({ ...x, photos: [...x.photos, ...created], photoCount: x.photoCount + created.length }));
-          failed.push(...(data.failed || []));
-          if (!created.length && !(data.failed || []).length) failed.push(f.name);
-        } else {
-          failed.push(f.name);
-          if (status === 413 && !shown413) {
-            shown413 = true;
-            toast(`${f.name} is over 60 MB and was skipped`, 'error');
-          } else if (status !== 413 && data?.error) toast(`${f.name}: ${data.error}`, 'error');
-        }
-        done++;
-        report();
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(PARALLEL, list.length) }, worker));
+    setFailedUploads([]);
+    setProgress({ total: all.length, done: 0, failed: 0, converting: 0, uploading: 0, bytesSent: 0, bytesTotal: 1, speed: 0, eta: null });
+    const run = runUpload({
+      galleryId: id,
+      files: all,
+      api,
+      onUpdate: setProgress,
+      onCreated: (created) => setG((x) => ({ ...x, photos: [...x.photos, ...created], photoCount: x.photoCount + created.length })),
+    });
+    runRef.current = run;
+    let out;
+    try {
+      out = await run.promise;
+    } catch (e) {
+      out = { done: 0, failed: all.map((f) => ({ file: f, name: f.name, error: e.message })), server: 0 };
+    }
+    runRef.current = null;
     setProgress(null);
-    const ok = all.length - failed.length;
-    toast(failed.length ? `${ok} uploaded, ${failed.length} failed${failed.length <= 5 ? `: ${failed.join(', ')}` : ''}` : `${plural(ok, 'photo')} uploaded`, failed.length ? 'error' : undefined);
+    setFailedUploads(out.failed);
+    const n = out.failed.length;
+    const server = out.server ? ` (${plural(out.server, 'file')} converted on the server)` : '';
+    if (out.cancelled) toast(`Upload cancelled. ${plural(out.done, 'photo')} uploaded, ${n} not uploaded`, n ? 'error' : undefined);
+    else toast(n ? `${out.done} uploaded, ${n} failed${server}` : `${plural(out.done, 'photo')} uploaded${server}`, n ? 'error' : undefined);
+  }
+  function retryFailed() {
+    uploadFiles(failedUploads.filter((f) => f.file.size <= MAX_BYTES).map((f) => f.file));
   }
   async function makePreviews() {
     setPreviewing(true);
@@ -164,7 +133,19 @@ export default function GalleryEditor({ base }) {
   }
   const favs = new Set(g.favourites);
   const missingPreviews = g.photos.filter(needsPreviews).length;
-  const uploadLabel = progress && (progress.sentAll ? `Processing ${progress.done}/${progress.total}…` : `Uploading ${progress.done}/${progress.total} · ${progress.pct}%`);
+  const uploadLabel = progress && `Uploading ${progress.done}/${progress.total}`;
+  const pct = progress ? Math.min(100, Math.round((progress.bytesSent / progress.bytesTotal) * 100)) : 0;
+  const uploadDetail =
+    progress &&
+    [
+      uploadLabel,
+      `${fmtBytes(progress.bytesSent)} of ${fmtBytes(progress.bytesTotal)}`,
+      progress.speed > 0 && `${(progress.speed / 1024 ** 2).toFixed(1)} MB/s`,
+      progress.bytesSent >= progress.bytesTotal ? 'Saving…' : fmtEta(progress.eta),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  const retryable = failedUploads.filter((f) => f.file.size <= MAX_BYTES).length;
   const shown = filter === 'favourites' ? g.photos.filter((p) => favs.has(p.id)) : g.photos;
   const message = `Hi ${g.booking?.client?.name?.split(/\s|&/)[0] || ''}! Your photos are ready 📸 Have a look, tap ♡ on your favourites for the album, and download them here:`;
 
@@ -227,16 +208,37 @@ export default function GalleryEditor({ base }) {
             >
               {progress && (
                 <div className="mb-3">
-                  <div className="mb-1 flex justify-between text-xs text-stone-600">
-                    <span>{uploadLabel}</span>
-                    <span>{progress.sentAll ? 'Making web copies' : 'Keep this tab open'}</span>
+                  <div className="mb-1 flex items-center justify-between gap-2 text-xs text-stone-600">
+                    <span className="min-w-0">{uploadDetail}</span>
+                    <button className="shrink-0 rounded bg-stone-100 px-2 py-0.5 hover:bg-stone-200 disabled:opacity-50" onClick={() => runRef.current?.cancel()} disabled={progress.cancelling}>
+                      {progress.cancelling ? 'Cancelling…' : 'Cancel'}
+                    </button>
                   </div>
                   <div className="h-1.5 overflow-hidden rounded bg-stone-100">
-                    <div className={`h-full bg-stone-900 transition-[width] ${progress.sentAll ? 'animate-pulse' : ''}`} style={{ width: `${progress.pct}%` }} />
+                    <div className="h-full bg-stone-900 transition-[width]" style={{ width: `${pct}%` }} />
                   </div>
+                  <p className="mt-1 text-[11px] text-stone-500">
+                    Converting {progress.converting} · Uploading {progress.uploading} · Done {progress.done} · Failed {progress.failed} · Keep this tab open
+                  </p>
                 </div>
               )}
-              {!g.photos.length && <p className="py-12 text-center text-sm text-stone-500">Drag the edited photos here, or use “Upload photos”. Up to 60 MB each. Clients see and download a high-quality WebP copy; your originals stay private and can be downloaded here.</p>}
+              {!progress && failedUploads.length > 0 && (
+                <div className="mb-3 rounded border border-red-200 bg-red-50 p-2 text-xs">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-red-800">{plural(failedUploads.length, 'photo')} not uploaded</span>
+                    <div className="flex gap-1">
+                      {retryable > 0 && <button className="rounded bg-white px-2 py-0.5 font-medium text-stone-900 shadow-sm hover:bg-stone-100" onClick={retryFailed}>Retry failed ({retryable})</button>}
+                      <button className="rounded px-2 py-0.5 text-stone-600 hover:bg-white" onClick={() => setFailedUploads([])}>Dismiss</button>
+                    </div>
+                  </div>
+                  <ul className="max-h-40 space-y-0.5 overflow-y-auto text-red-900">
+                    {failedUploads.map((f, i) => (
+                      <li key={i} className="break-words"><span className="font-medium">{f.name}</span> · {f.error}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {!g.photos.length && <p className="py-12 text-center text-sm text-stone-500">Drag the edited photos here, or use “Upload photos”. Up to 60 MB each. Your browser makes the high-quality WebP copies and uploads straight to storage, so keep this tab open until it finishes.</p>}
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
                 {shown.map((p) => (
                   <div key={p.id} className="group relative aspect-square overflow-hidden rounded bg-stone-100">

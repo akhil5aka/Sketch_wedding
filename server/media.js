@@ -8,6 +8,7 @@ import multer from 'multer';
 import { imageSize } from 'image-size';
 import { newId, UPLOAD_DIR, DATA_DIR, STORAGE } from './db.js';
 import { cloudinaryEnabled, cloudinaryUpload, cloudinaryDelete, cloudinaryUploadPrivate, cloudinaryDeletePrivate, cloudinaryPrivateUrl } from './cloudinary.js';
+import { s3Enabled, S3, s3Url, s3Delete, s3Put, s3PublicUrl } from './s3.js';
 import { orientationOf } from '../src/shared/sections.js';
 
 export const ALLOWED = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/avif': '.avif' };
@@ -25,7 +26,7 @@ export const upload = multer({
   fileFilter: (_req, file, cb) => cb(null, Boolean(ALLOWED[file.mimetype])),
 });
 
-const record = (stored, width, height, extra) => ({
+export const photoRecord = (stored, width, height, extra) => ({
   id: newId(),
   ...stored,
   width,
@@ -36,7 +37,7 @@ const record = (stored, width, height, extra) => ({
   ...extra,
 });
 
-const niceName = (name) => String(name || '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').trim().slice(0, 200);
+export const niceName = (name) => String(name || '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').trim().slice(0, 200);
 
 // A file received by multer -> photo record (not yet added to the database).
 export async function photoFromUpload(f, extra = {}) {
@@ -45,7 +46,7 @@ export async function photoFromUpload(f, extra = {}) {
     if (!width || !height) throw new Error('no size');
     const cloud = cloudinaryEnabled ? await cloudinaryUpload(f) : null;
     const stored = cloud ? { url: cloud.url, file: null, cloudinaryId: cloud.publicId } : { url: `/uploads/${f.filename}`, file: f.filename };
-    return record(stored, width, height, { alt: niceName(f.originalname), name: String(f.originalname || '').slice(0, 200), ...extra });
+    return photoRecord(stored, width, height, { alt: niceName(f.originalname), name: String(f.originalname || '').slice(0, 200), ...extra });
   } catch (err) {
     if (f.path) fs.rm(f.path, () => {});
     throw err;
@@ -69,11 +70,12 @@ export async function photoFromBuffer(buffer, name, extra = {}) {
     await fs.promises.writeFile(path.join(UPLOAD_DIR, file), buffer);
     stored = { url: `/uploads/${file}`, file };
   }
-  return record(stored, width, height, { alt: niceName(name), ...extra });
+  return photoRecord(stored, width, height, { alt: niceName(name), ...extra });
 }
 
-// Delete one stored public file (local / Cloudinary / Vercel Blob).
+// Delete one stored public file (local / Cloudinary / Vercel Blob / S3).
 function removeStored(p) {
+  if (p.s3Key) s3Delete(p.s3Bucket || S3.bucket, p.s3Key).catch((err) => console.error('[s3] delete failed', err));
   if (p.cloudinaryId) cloudinaryDelete(p.cloudinaryId).catch((err) => console.error('[cloudinary] delete failed', err));
   if (p.blob) import('@vercel/blob').then(({ del }) => del(p.url)).catch((err) => console.error('[blob] delete failed', err));
   if (p.file) {
@@ -100,6 +102,7 @@ export function localPhotoPath(p) {
 // Stream the bytes of a photo's public file (local file or remote URL). A
 // remote stream carries `size` when the server reported an exact length.
 export async function openPhoto(p) {
+  if (p.s3Key) return openRemote(s3Url('GET', p.s3Bucket || S3.bucket, p.s3Key, { expires: 900 }), 60000);
   if (p.file) {
     const f = localPhotoPath(p);
     if (!f) throw new Error('bad path');
@@ -185,8 +188,22 @@ export const ORIGINALS_DIR = (() => {
 })();
 
 const WEBP_MAX = 16383;
-const randomName = (ext) => `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
-const blobEnabled = () => STORAGE === 'redis' && Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+export const randomName = (ext) => `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+export const blobEnabled = () => STORAGE === 'redis' && Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+
+// Where client-gallery photos are stored: S3/R2 when configured (recommended
+// for big photos), else Cloudinary, Vercel Blob or the local disk.
+// GALLERY_STORAGE=s3|cloudinary|blob|local forces one (when it is set up).
+const DRIVERS = { s3: () => s3Enabled, cloudinary: () => cloudinaryEnabled, blob: blobEnabled, local: () => !process.env.VERCEL };
+export function galleryStorage() {
+  const forced = String(process.env.GALLERY_STORAGE || '').trim().toLowerCase();
+  if (DRIVERS[forced]?.()) return forced;
+  return ['s3', 'cloudinary', 'blob'].find((k) => DRIVERS[k]()) || 'local';
+}
+if (process.env.GALLERY_STORAGE && galleryStorage() !== String(process.env.GALLERY_STORAGE).trim().toLowerCase()) {
+  console.warn(`[gallery] GALLERY_STORAGE=${process.env.GALLERY_STORAGE} is not set up: using ${galleryStorage()}.`);
+}
+const galleryOnCloudinary = () => galleryStorage() === 'cloudinary';
 
 let sharpLib;
 const loadSharp = async () => {
@@ -253,7 +270,7 @@ export async function previewsFor(p) {
 // Stores encoded previews like the main WebP. Cloudinary resizes on the fly
 // (Photo.jsx asks for w_ transforms), so no copies are kept there.
 async function storePreviews(encoded, base) {
-  if (cloudinaryEnabled || !encoded.length) return [];
+  if (galleryOnCloudinary() || !encoded.length) return [];
   const stored = await Promise.allSettled(encoded.map(async ({ w, data }) => ({ w, ...(await storePublicWebp(data, `${base}-${w}w`)) })));
   const ok = stored.filter((r) => r.status === 'fulfilled').map((r) => r.value);
   if (ok.length < stored.length) {
@@ -263,14 +280,20 @@ async function storePreviews(encoded, base) {
   return ok.sort((a, b) => a.w - b.w);
 }
 // Can this photo get stored previews? (Cloudinary photos are resized by URL.)
-export const canHavePreviews = (p) => !cloudinaryEnabled && !p.cloudinaryId && Boolean(p.file || /^https:\/\//.test(p.url || ''));
+export const canHavePreviews = (p) => !galleryOnCloudinary() && !p.cloudinaryId && Boolean(p.s3Key || p.file || /^https:\/\//.test(p.url || ''));
 
 async function storePublicWebp(data, base) {
-  if (cloudinaryEnabled) {
+  const where = galleryStorage();
+  if (where === 's3') {
+    const key = `g/${randomName('.webp')}`;
+    await s3Put(S3.bucket, key, data, 'image/webp', { 'Cache-Control': 'public, max-age=31536000, immutable' });
+    return { url: s3PublicUrl(key), file: null, s3Key: key, s3Bucket: S3.bucket };
+  }
+  if (where === 'cloudinary') {
     const cloud = await cloudinaryUpload({ buffer: data, mimetype: 'image/webp', originalname: `${base}.webp` });
     return { url: cloud.url, file: null, cloudinaryId: cloud.publicId };
   }
-  if (blobEnabled()) {
+  if (where === 'blob') {
     const { put } = await import('@vercel/blob');
     const blob = await put(`${base.replace(/[^\w-]+/g, '-') || 'photo'}.webp`, data, { access: 'public', addRandomSuffix: true, contentType: 'image/webp' });
     return { url: blob.url, file: null, blob: true };
@@ -282,11 +305,17 @@ async function storePublicWebp(data, base) {
 }
 
 async function storePrivateOriginal(buffer, ext, mime) {
-  if (cloudinaryEnabled) {
+  const where = galleryStorage();
+  if (where === 's3') {
+    const key = `originals/${randomName(ext)}`;
+    await s3Put(S3.privateBucket, key, buffer, mime);
+    return { s3Key: key, s3Bucket: S3.privateBucket };
+  }
+  if (where === 'cloudinary') {
     const { publicId } = await cloudinaryUploadPrivate(buffer, randomName(ext), mime);
     return { cloudinaryId: publicId };
   }
-  if (blobEnabled()) {
+  if (where === 'blob') {
     // Blob has no private store here: an unguessable URL that is never sent to clients.
     const { put } = await import('@vercel/blob');
     const blob = await put(`originals/${randomName(ext)}`, buffer, { access: 'public', addRandomSuffix: true, contentType: mime });
@@ -298,7 +327,8 @@ async function storePrivateOriginal(buffer, ext, mime) {
   return { file };
 }
 
-function removeOriginal(o) {
+export function removeOriginal(o) {
+  if (o.s3Key) s3Delete(o.s3Bucket || S3.privateBucket, o.s3Key).catch((err) => console.error('[s3] original delete failed', err));
   if (o.cloudinaryId) cloudinaryDeletePrivate(o.cloudinaryId).catch((err) => console.error('[cloudinary] original delete failed', err));
   if (o.blob && o.url) import('@vercel/blob').then(({ del }) => del(o.url)).catch((err) => console.error('[blob] original delete failed', err));
   if (o.file) {
@@ -346,7 +376,7 @@ export async function galleryPhotoFromUpload(f, extra = {}) {
     };
     const [stored0, { stored, previews, width, height }] = await settled([
       track(storePrivateOriginal(buffer, ext, mime), removeOriginal),
-      withImageSlot(() => toClientWebp(buffer, { previews: !cloudinaryEnabled, meta })).then(async ({ data, width, height, variants }) => {
+      withImageSlot(() => toClientWebp(buffer, { previews: !galleryOnCloudinary(), meta })).then(async ({ data, width, height, variants }) => {
         const [stored, previews] = await settled([
           track(storePublicWebp(data, base), removeStored),
           track(storePreviews(variants, base), (list) => list.forEach(removeStored)),
@@ -355,7 +385,7 @@ export async function galleryPhotoFromUpload(f, extra = {}) {
       }),
     ]);
     const original = { ...stored0, ext: ext.slice(1), mime, size: buffer.length, name: fileName };
-    return record(stored, width, height, { alt: niceName(name), name, format: 'webp', original, ...(previews.length ? { variants: previews } : {}), ...extra });
+    return photoRecord(stored, width, height, { alt: niceName(name), name, format: 'webp', original, ...(previews.length ? { variants: previews } : {}), ...extra });
   } catch (err) {
     cleanup.forEach((undo) => undo());
     throw err;
@@ -406,6 +436,7 @@ export async function openOriginal(p) {
     if (!f.startsWith(ORIGINALS_DIR + path.sep)) throw new Error('bad path');
     return fs.createReadStream(f);
   }
+  if (o.s3Key) return openRemote(s3Url('GET', o.s3Bucket || S3.privateBucket, o.s3Key, { expires: 900 }), 120000);
   const url = o.cloudinaryId ? cloudinaryPrivateUrl(o.cloudinaryId) : o.url;
   if (!/^https:\/\//.test(url || '')) throw new Error('original not available');
   return openRemote(url, 120000);

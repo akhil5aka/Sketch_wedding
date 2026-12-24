@@ -63,3 +63,21 @@ export function cloudinaryPrivateUrl(publicId) {
   const q = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])), api_key: parsed.key, signature: sign(params) });
   return `https://api.cloudinary.com/v1_1/${parsed.cloud}/raw/download?${q}`;
 }
+
+/* ---------- direct browser uploads (client galleries) ---------- */
+
+export const CLOUDINARY_FOLDER = FOLDER;
+// Cloudinary's free plan refuses files over 10 MB.
+export const cloudinaryMaxBytes = Math.max(1, Number(process.env.CLOUDINARY_MAX_MB) || 10) * 1024 * 1024;
+
+// Signed form fields for one browser upload straight to Cloudinary, of a file
+// whose public_id we choose. resource: 'image' | 'raw'. Cloudinary accepts a
+// signature for one hour after its timestamp.
+export function cloudinaryDirectTarget(resource, params) {
+  const signed = { ...params, timestamp: Math.floor(Date.now() / 1000) };
+  const fields = { ...Object.fromEntries(Object.entries(signed).map(([k, v]) => [k, String(v)])), api_key: parsed.key, signature: sign(signed) };
+  return { method: 'POST', url: `https://api.cloudinary.com/v1_1/${parsed.cloud}/${resource}/upload`, fields };
+}
+
+// Public delivery URL of an image uploaded with a known public_id.
+export const cloudinaryImageUrl = (publicId, format) => `https://res.cloudinary.com/${parsed.cloud}/image/upload/${publicId}.${format}`;
