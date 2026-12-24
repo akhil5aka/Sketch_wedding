@@ -55,7 +55,7 @@ export default function InstagramPanel({ onImported }) {
     );
 
   const fill = () => {
-    if (!window.confirm('Replace the photos on the homepage (hero, intro, banner, featured gallery) and the portfolio with random picks from your most-liked Instagram photos?\n\nYour current picks will be replaced.')) return;
+    if (!window.confirm('Replace the photos on the homepage (hero, intro, banner, featured gallery) and the portfolio with random picks from your Instagram photos?\n\nYour current picks will be replaced.')) return;
     run('fill', '/admin/instagram/fill', fillSummary);
   };
 
@@ -119,7 +119,7 @@ export default function InstagramPanel({ onImported }) {
               <Button variant="ghost" onClick={likes} disabled={Boolean(busy)} title="Read the like counts of imported posts again">
                 {busy === 'likes' ? 'Reading likes…' : 'Refresh likes'}
               </Button>
-              <Button variant="ghost" onClick={fill} disabled={Boolean(busy)} title="Random most-liked Instagram photos, matched to each slot's shape">
+              <Button variant="ghost" onClick={fill} disabled={Boolean(busy)} title="Random Instagram photos, matched to each slot's shape">
                 {busy === 'fill' ? 'Filling…' : 'Fill homepage & portfolio from Instagram'}
               </Button>
             </div>
@@ -237,7 +237,7 @@ function InstagramSettings({ status, onClose, onSaved, onDisconnected }) {
         </div>
         <Group
           label="Homepage & portfolio"
-          hint={form.autoFill ? 'After each sync that brings new posts, the homepage and portfolio get fresh random picks from your most-liked Instagram photos.' : 'Your homepage and portfolio picks only change when you edit them (or use “Fill homepage & portfolio”).'}
+          hint={form.autoFill ? 'After each sync that brings new posts, the homepage and portfolio get fresh random picks from your Instagram photos.' : 'Your homepage and portfolio picks only change when you edit them (or use “Fill homepage & portfolio”).'}
         >
           <Toggle checked={form.autoFill} onChange={set('autoFill')} label="Refresh homepage & portfolio after each sync" />
         </Group>
@@ -258,7 +258,7 @@ function InstagramSettings({ status, onClose, onSaved, onDisconnected }) {
 
 function fillSummary(o) {
   const parts = o.summary.map((x) => `${x.label.replace(/^Home · /, '')}: ${x.added} new${x.note ? ` (${x.note})` : ''}`);
-  return `${o.likesKnown ? 'Most-liked' : 'Newest'} Instagram photos placed. ${parts.join(' · ')}`;
+  return `Random Instagram photos placed. ${parts.join(' · ')}`;
 }
 
 function Group({ label, hint, children }) {

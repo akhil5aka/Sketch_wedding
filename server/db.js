@@ -11,8 +11,14 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'server', 'data'));
-export const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(DATA_DIR, 'uploads'));
+// Where the database file, uploads, originals and backups live. DATA_DIR wins;
+// else a persistent volume: PERSISTENT_DIR (any host, e.g. a Render Disk at
+// /var/data or a Fly volume) or the Railway Volume this service has mounted.
+const env = (k) => String(process.env[k] || '').trim();
+export const VOLUME_DIR = env('PERSISTENT_DIR') || env('RAILWAY_VOLUME_MOUNT_PATH');
+export const DATA_DIR_FROM = env('DATA_DIR') ? 'DATA_DIR' : env('PERSISTENT_DIR') ? 'PERSISTENT_DIR' : env('RAILWAY_VOLUME_MOUNT_PATH') ? 'RAILWAY_VOLUME_MOUNT_PATH' : 'default';
+export const DATA_DIR = path.resolve(env('DATA_DIR') || VOLUME_DIR || path.join(ROOT, 'server', 'data'));
+export const UPLOAD_DIR = path.resolve(env('UPLOAD_DIR') || path.join(DATA_DIR, 'uploads'));
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 const REDIS_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;

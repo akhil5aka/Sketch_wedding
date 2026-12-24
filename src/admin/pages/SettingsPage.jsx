@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { Button, Card, Field, PageHeader, inputCls, useToast, useUnsavedWarning } from '../ui';
 import PhotoField from '../components/PhotoField';
+import StorageCard from '../components/StorageCard';
 import { setBusinessCache } from '../erp/util';
 
 const GROUPS = [
@@ -39,6 +40,7 @@ const GROUPS = [
 ];
 
 const LIMITS = { seoTitle: 60, seoDescription: 160 };
+const STORAGE_NAME = { s3: 'Cloudflare R2 / S3', cloudinary: 'Cloudinary', blob: 'Vercel Blob' };
 
 function GooglePreview({ form }) {
   const url = form.siteUrl || 'https://your-website.com';
@@ -84,6 +86,7 @@ export default function SettingsPage() {
       <PageHeader title="Site text & contact" subtitle='Long text fields: leave a blank line between paragraphs; start a line with "## " for a sub-heading.' actions={<Button onClick={save} disabled={!dirty || busy}>{busy ? 'Saving…' : 'Save'}</Button>} />
       <div className="space-y-6">
         <Integrations />
+        <StorageCard />
         <Card title="Logo">
           <div className="grid grid-cols-1 gap-6 md:grid-cols-[260px_1fr]">
             <PhotoField label="Studio logo" value={form.logoId || null} aspect="3/1" contain onChange={(id) => setForm({ ...form, logoId: id || '' })} />
@@ -134,7 +137,7 @@ function Integrations() {
       <ul className="divide-y divide-stone-100 text-sm">
         {row(i.email, 'Email alerts', `new enquiries, accepted quotes, payments and reviews are emailed to ${i.email?.to}, plus a morning summary.`, 'off. Set SMTP_URL (and NOTIFY_EMAIL) on the server, e.g. a Gmail app password: smtps://you%40gmail.com:app-password@smtp.gmail.com:465. Alerts still appear under Reminders & alerts.')}
         {row(i.razorpay, 'Online card payments (Razorpay)', 'couples can pay by card, net banking or wallet on their booking page; payments are recorded automatically.', 'off. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET on the server. UPI payments below work without it.')}
-        {row(i.cloudinary, 'Photo storage (Cloudinary)', 'photos and daily backups are stored on Cloudinary.', `off: photos are stored on the server${i.database === 'file' ? "'s disk" : ''}.`)}
+        {row(i.photoStorage && i.photoStorage !== 'local', 'Photo storage', `photos are stored on ${STORAGE_NAME[i.photoStorage] || i.photoStorage}${i.cloudinary ? '; daily backups on Cloudinary' : ''}.`, "the server's disk (see Photo storage below).")}
         {row(i.database === 'redis', 'Database', 'Upstash Redis.', 'a file on the server disk.')}
         {row(i.instagram, 'Instagram', 'connected (Stories page).', 'not connected (Stories → Connect Instagram).')}
       </ul>

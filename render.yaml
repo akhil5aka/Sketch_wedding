@@ -1,5 +1,9 @@
 # Render Blueprint: free web service. Data lives in Upstash Redis and photos in
-# Cloudinary, because the free plan's disk is wiped on every restart.
+# Cloudflare R2 (S3_* below, recommended) or Cloudinary, because the free
+# plan's disk is wiped on every restart. Without one of them photo uploads and
+# Instagram imports are refused (they would vanish at the next restart).
+# Paid plan with a Render Disk instead: mount it at /var/data and set
+# PERSISTENT_DIR=/var/data (Upstash and photo storage then become optional).
 services:
   - type: web
     name: sketch-wedding
@@ -26,8 +30,8 @@ services:
         sync: false
       - key: CLOUDINARY_URL
         sync: false
-      # Client-gallery photos (big originals) on Cloudflare R2 / any S3 storage.
-      # See README "Gallery storage for big photos". Leave empty to use Cloudinary.
+      # All photos (site, Instagram, client galleries) on Cloudflare R2 / any
+      # S3 storage. See README "Photo storage". Leave empty to use Cloudinary.
       - key: S3_ENDPOINT
         sync: false
       - key: S3_ACCESS_KEY_ID
@@ -39,6 +43,9 @@ services:
       - key: S3_PRIVATE_BUCKET
         sync: false
       - key: S3_PUBLIC_URL
+        sync: false
+      # Optional: force one photo storage (s3 | cloudinary); default automatic.
+      - key: PHOTO_STORAGE
         sync: false
       # Optional extras (leave empty to skip):
       # email alerts + morning summary, e.g. smtps://you%40gmail.com:APP_PASSWORD@smtp.gmail.com:465

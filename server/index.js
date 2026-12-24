@@ -2,12 +2,14 @@ import express from 'express';
 import compression from 'compression';
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, save, flush, refresh, newId, uniqueSlug, ROOT, UPLOAD_DIR, STORAGE } from './db.js';
+import { db, save, flush, refresh, newId, uniqueSlug, ROOT, UPLOAD_DIR } from './db.js';
 import { seedIfEmpty, DEFAULT_SETTINGS, SEED_VIDEOS } from './seed.js';
 import { renderSeo, sitemap, robots, originFor } from './seo.js';
 import { applySeo } from './html.js';
 import { erpRouter } from './erp.js';
 import { upload, photoFromUpload, removePhotoFile, ALLOWED, photoOut } from './media.js';
+import { requireSafeStorage, photoStorage, blobEnabled, hostOf } from './storage.js';
+import { storageRoutes } from './migrate.js';
 import { login, logout, me, requireAdmin } from './auth.js';
 import { clientRouter } from './client.js';
 import { publicExtras, adminExtras, publicLocations } from './extras.js';
@@ -41,7 +43,9 @@ const app = express();
 app.disable('x-powered-by');
 // Photos and zips are already compressed: never gzip them (and keep Range working).
 app.use(compression({ filter: (req, res) => !/^(image|video|audio)\/|zip|octet-stream/i.test(String(res.getHeader('Content-Type') || '')) && compression.filter(req, res) }));
-if (process.env.TRUST_PROXY || VERCEL) app.set('trust proxy', process.env.TRUST_PROXY || true);
+// Behind the platform's proxy (Vercel, Render, Railway, Fly) the client's IP
+// comes from X-Forwarded-For; TRUST_PROXY overrides (e.g. 1 behind nginx).
+if (process.env.TRUST_PROXY || VERCEL || hostOf()) app.set('trust proxy', process.env.TRUST_PROXY || (VERCEL ? true : 1));
 
 // Load the latest data before each request, and hold the response until any
 // change it made is stored (a serverless function may be frozen right after
@@ -145,6 +149,8 @@ const byDateDesc = (a, b) => String(b).localeCompare(String(a));
 const api = express.Router();
 
 api.get('/site', (_req, res) => {
+  // Always ask again: a new homepage fill must show on the next page load.
+  res.set('Cache-Control', 'no-cache');
   const d = db();
   const sections = {};
   for (const key of Object.keys(SECTIONS)) sections[key] = resolve(d.sections[key]);
@@ -343,7 +349,7 @@ admin.get('/photos', (_req, res) => {
   );
 });
 
-admin.post('/photos', upload.array('files', 50), async (req, res) => {
+admin.post('/photos', requireSafeStorage('photo'), upload.array('files', 50), async (req, res) => {
   const created = [];
   const failed = [];
   for (const f of req.files || []) {
@@ -363,7 +369,8 @@ admin.post('/photos', upload.array('files', 50), async (req, res) => {
 
 // Vercel: the browser uploads straight to Blob storage (function requests are
 // capped at 4.5 MB), then registers the photo here.
-admin.get('/upload-mode', (_req, res) => res.json({ mode: STORAGE === 'redis' && process.env.BLOB_READ_WRITE_TOKEN ? 'blob' : 'local' }));
+// (Also on Vercel when R2/Cloudinary is the photo storage: Blob avoids that cap.)
+admin.get('/upload-mode', (_req, res) => res.json({ mode: blobEnabled() && (photoStorage() === 'blob' || VERCEL) ? 'blob' : 'local' }));
 admin.post('/blob', async (req, res, next) => {
   try {
     const { handleUpload } = await import('@vercel/blob/client');
@@ -523,7 +530,7 @@ admin.post('/instagram/likes', wrap(async (_req, res) => {
   const out = await refreshInstagramStats();
   res.json({ ...out, status: instagramStatus() });
 }));
-// Replace the homepage picks and portfolio with most-liked Instagram photos.
+// Replace the homepage picks and portfolio with random Instagram photos.
 admin.post('/instagram/fill', wrap(async (_req, res) => {
   const out = await fillFromInstagram();
   res.json({ ...out, status: instagramStatus() });
@@ -642,6 +649,7 @@ admin.put('/videos', async (req, res) => {
 admin.use('/erp', erpRouter());
 admin.use(teamRouter());
 admin.use(adminExtras({ originFor }));
+storageRoutes(admin);
 
 // --- enquiries
 admin.get('/enquiries', (_req, res) => {

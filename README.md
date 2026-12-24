@@ -25,14 +25,52 @@ npm run build
 npm start                   # Express serves the API, uploads and the built site on $PORT
 ```
 
-The admin portal needs this Node server: uploads and edits are saved on the
-server's disk (`server/data/`, or `DATA_DIR`). Host it somewhere that runs Node
-with a **persistent disk** (a VPS, Render/Railway with a volume, etc.).
-A static host such as GitHub Pages cannot run the API.
+The admin portal needs this Node server (Node 22.9+). A static host such as
+GitHub Pages cannot run the API. `ADMIN_PASSWORD` is required in production;
+set `SESSION_SECRET` so logins survive restarts. Behind Vercel, Render, Railway
+or Fly the proxy is trusted automatically; behind your own nginx set
+`TRUST_PROXY=1`.
 
-`ADMIN_PASSWORD` is required in production; set `SESSION_SECRET` so logins
-survive restarts, and `TRUST_PROXY=1` when behind a reverse proxy.
-Back up `server/data/` (database + uploaded photos).
+## Deploying
+
+Two things must survive restarts and redeploys: the **database** and the
+**photos**. The database is a file in the data folder (`server/data/`) unless
+Upstash Redis is set (`UPSTASH_REDIS_REST_URL` / `_TOKEN`). Photos go to the
+first photo storage that is set up: **Cloudflare R2 / S3** (`S3_*`), then
+**Cloudinary** (`CLOUDINARY_URL`), then Vercel Blob, else the data folder on
+the server's disk (`PHOTO_STORAGE=s3|cloudinary|blob|local` forces one).
+
+The server checks this at start and in **Admin → Site text & contact →
+Photo storage**: if photos would go to a disk that is wiped while the database
+keeps pointing at them (e.g. Render free + Upstash without R2/Cloudinary),
+photo uploads and Instagram imports are refused with what to set up, instead
+of turning into broken images after the next restart. On a host it can't
+recognise it only warns (set `PERSISTENT_UPLOADS=1` to confirm the disk is
+permanent).
+
+| Host | What to do |
+|---|---|
+| **Railway** (recommended: simple and persistent) | New project → Deploy from GitHub (`railway.json` sets build, start and health check). Add the variables `ADMIN_USER`, `ADMIN_PASSWORD`, `SESSION_SECRET`. Then the service → **Add Volume**, mount path `/data`. That's all: the server sees `RAILWAY_VOLUME_MOUNT_PATH` and keeps the database, photos, originals and backups on the volume. R2 is optional (recommended once galleries get big: volumes are sized per GB, and R2 serves photos from Cloudflare's network). Don't set `DATA_DIR`, or point it inside `/data`. |
+| **Render free** (current setup) | The disk is wiped on every restart, so both are required: Upstash Redis (`UPSTASH_REDIS_REST_URL` / `_TOKEN`) **and** photo storage, R2 (`S3_*`, recommended, see below) or `CLOUDINARY_URL` (10 MB per file on the free plan). `render.yaml` lists the variables. |
+| **Render with a Disk** (paid) | Add a Disk mounted at `/var/data` and set `PERSISTENT_DIR=/var/data`. Upstash and R2 are then optional. |
+| **Fly.io** | `fly volumes create data`, mount it at `/data` in `fly.toml`, set `PERSISTENT_DIR=/data`. |
+| **VPS / Docker** | Keep the data folder on a mounted volume: `PERSISTENT_DIR=/srv/sketch-wedding` (or `-v sketch-data:/data` + `PERSISTENT_DIR=/data`). Run `npm ci && npm run build && npm start` behind nginx with `TRUST_PROXY=1`. |
+| **Vercel** | Upstash Redis (Storage tab) is required, plus Vercel Blob or R2 for photos. Vercel caps request bodies at 4.5 MB: gallery uploads go straight from the browser to R2 / Blob, and media-library uploads go straight to Blob when it is connected (with R2 only, media-library photos must stay under 4.5 MB). |
+
+Variables: `PERSISTENT_DIR` is the data folder on a persistent disk (it also
+marks the disk as permanent); `DATA_DIR` sets the data folder explicitly
+(wins over `PERSISTENT_DIR` and the Railway volume); `UPLOAD_DIR` /
+`ORIGINALS_DIR` move just the photos; `PERSISTENT_UPLOADS=1` says the disk under
+them survives restarts.
+
+**Moving to cloud storage later.** After adding R2 (or Cloudinary) and
+redeploying, open **Admin → Site text & contact → Photo storage** and press
+**Move photos to cloud storage**: photos still on the server's disk are copied
+there and the site switches to the new links (gallery originals go to the
+private bucket). It works in rounds of ~20 s and is safe to run again. The
+card also counts photos whose files are missing (lost with an earlier disk).
+
+Back up the data folder (database + photos) when photos are on the disk.
 
 ## What the admin can do
 
@@ -56,7 +94,7 @@ New Instagram posts can become wedding stories automatically (admin → **Storie
 2. At developers.facebook.com open the app → **Use cases → Instagram API → Customize → API setup with Unified login** (or **with Instagram login**) and generate an access token for the Instagram account (choose "never expires" if offered).
 3. Paste the token in the admin panel. Both kinds work: `EAA…` (Unified / Facebook login; the Instagram account is found automatically) and `IGAA…` (Instagram login; renewed automatically every week, as these last 60 days). It is stored on the server only.
 
-The server checks every 30 minutes (`INSTAGRAM_SYNC_MINUTES`) and on **Sync now**. Each new post (or only posts with a chosen hashtag) becomes a story: the first line of the caption gives the names (`Anna & Rahul | Kochi` also sets the place, as does a line starting with 📍), the rest is the story text, hashtags are dropped, every photo of a carousel goes into the gallery and Reels use their cover. Photos are copied into the media library (Cloudinary when configured), because Instagram's image links expire. Imported stories arrive as drafts marked **To review** unless "Publish right away" is on, and are edited like any other story. A deleted story is not imported again. `INSTAGRAM_ACCESS_TOKEN` can be used instead of pasting the token.
+The server checks every 30 minutes (`INSTAGRAM_SYNC_MINUTES`) and on **Sync now**. Each new post (or only posts with a chosen hashtag) becomes a story: the first line of the caption gives the names (`Anna & Rahul | Kochi` also sets the place, as does a line starting with 📍), the rest is the story text, hashtags are dropped, every photo of a carousel goes into the gallery and Reels use their cover. Photos are copied into the media library (into the photo storage, see Deploying), because Instagram's image links expire. Imported stories arrive as drafts marked **To review** unless "Publish right away" is on, and are edited like any other story. A deleted story is not imported again. `INSTAGRAM_ACCESS_TOKEN` can be used instead of pasting the token.
 
 ## Studio ERP (admin → Studio)
 
@@ -86,11 +124,11 @@ Every couple gets private links (unguessable, not indexed by search engines), re
 
 **Availability.** The enquiry form checks the chosen date against your bookings (**Shoots you can take on one day**) and tells the couple straight away if it is taken.
 
-## Gallery storage for big photos (Cloudflare R2)
+## Photo storage (Cloudflare R2)
 
 Gallery uploads go **straight from the browser to storage**: the browser makes the clients' WebP and preview sizes itself and uploads every file in parallel, while the server only signs the uploads and records the photos. So a batch of 100–200 photos of 30–60 MB is limited by your internet upload speed, not by the server (Render's free plan has 0.1 CPU).
 
-Where the photos are stored is picked automatically: **R2/S3** when set up (below), else **Cloudinary** (`CLOUDINARY_URL`), else Vercel Blob, else the server's disk. `GALLERY_STORAGE=s3|cloudinary|blob|local` forces one. Cloudinary's free plan refuses files over **10 MB** (`CLOUDINARY_MAX_MB`), so bigger originals are rejected up front with a message; use R2 for real shoots. R2 has 10 GB free and no download fees.
+Where photos are stored (site photos, Instagram imports and galleries alike) is picked automatically: **R2/S3** when set up (below), else **Cloudinary** (`CLOUDINARY_URL`), else Vercel Blob, else the server's disk. `PHOTO_STORAGE=s3|cloudinary|blob|local` forces one; `GALLERY_STORAGE` forces one for client galleries only. Cloudinary's free plan refuses files over **10 MB** (`CLOUDINARY_MAX_MB`), so bigger originals are rejected up front with a message; use R2 for real shoots. R2 has 10 GB free and no download fees.
 
 1. Cloudflare dashboard → **R2** → create **two buckets**, e.g. `sketch-wedding-public` (clients' WebPs) and `sketch-wedding-originals` (your originals; keep it private).
 2. Open the public bucket → **Settings → Public access**: allow the `r2.dev` subdomain or connect a custom domain (e.g. `photos.yourdomain.com`). That URL is `S3_PUBLIC_URL`.
@@ -107,7 +145,7 @@ Where the photos are stored is picked automatically: **R2/S3** when set up (belo
    ]
    ```
 4. R2 → **Manage API tokens** → create a token with **Object Read & Write** on these two buckets. Note the Access Key ID, Secret Access Key and the S3 endpoint `https://<account-id>.r2.cloudflarestorage.com`.
-5. Set the environment variables (Render → Environment):
+5. Set the environment variables (Render / Railway → Variables):
 
 | Variable | Value |
 |---|---|
@@ -118,7 +156,7 @@ Where the photos are stored is picked automatically: **R2/S3** when set up (belo
 | `S3_PUBLIC_URL` | the public bucket's URL (`https://pub-….r2.dev` or your domain) |
 | `S3_REGION` | optional, default `auto` (set e.g. `us-east-1` for AWS S3) |
 
-Without `S3_PRIVATE_BUCKET` the originals go into the public bucket under `originals/…`: their names are random and never shown to clients, but anyone with an exact link could open them, so a separate private bucket is strongly recommended. Backblaze B2 and AWS S3 work the same way (path-style S3 API). Photos already uploaded stay where they are; downloads of originals and single client photos come straight from R2 through short-lived signed links, ZIPs are still built by the server. `GALLERY_MAX_MB` (default 80) caps one original.
+Without `S3_PRIVATE_BUCKET` the originals go into the public bucket under `originals/…`: their names are random and never shown to clients, but anyone with an exact link could open them, so a separate private bucket is strongly recommended. Backblaze B2 and AWS S3 work the same way (path-style S3 API). Photos already uploaded stay where they are until you press **Move photos to cloud storage** (see Deploying); downloads of originals and single client photos come straight from R2 through short-lived signed links, ZIPs are still built by the server. `GALLERY_MAX_MB` (default 80) caps one original.
 
 ## Reminders, alerts & email
 
@@ -138,7 +176,7 @@ Deactivating someone or changing their password signs them out everywhere.
 
 ## Backup
 
-**Admin → Backup** downloads everything as one JSON file and restores it (team logins and the Instagram connection are kept). A backup is also made every day: on the server disk (last 14) and, with Cloudinary, as a private file per weekday; with email set up, a copy is emailed on Mondays. Photos themselves stay in Cloudinary / the uploads folder.
+**Admin → Backup** downloads everything as one JSON file and restores it (team logins and the Instagram connection are kept). A backup is also made every day: on the server disk (last 14) and, with Cloudinary, as a private file per weekday; with email set up, a copy is emailed on Mondays. Photos themselves stay in the photo storage (R2 / Cloudinary / the data folder).
 
 ## Packages, reviews & location pages
 

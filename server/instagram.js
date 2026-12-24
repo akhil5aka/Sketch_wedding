@@ -12,9 +12,9 @@
 // The access token comes from the admin panel (stored in the database, never
 // sent back to the browser) or from INSTAGRAM_ACCESS_TOKEN. Long-lived tokens
 // last 60 days; this module renews them weekly.
-import { db, save, refresh, newId, uniqueSlug, STORAGE } from './db.js';
+import { db, save, refresh, newId, uniqueSlug } from './db.js';
 import { photoFromBuffer, removePhotoFile, mapLimit } from './media.js';
-import { cloudinaryEnabled } from './cloudinary.js';
+import { photoDiskRisk } from './storage.js';
 import { photoAvailable, photoReachable, forgetAvailability } from './available.js';
 import { planFill } from './autofill.js';
 import { STORY_CATEGORIES } from '../src/shared/sections.js';
@@ -37,13 +37,11 @@ const MEDIA_FIELDS = 'id,caption,media_type,media_url,thumbnail_url,permalink,ti
 const STATS_FIELDS = 'id,like_count,comments_count';
 const countOf = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
 
-// The database survives restarts (Redis) but the server's own disk does not:
-// photos saved there would turn into broken images after the next restart.
-// PERSISTENT_UPLOADS=1 says the upload folder is on a persistent disk.
-export const ephemeralPhotoStorage = () =>
-  STORAGE === 'redis' && !cloudinaryEnabled && !process.env.BLOB_READ_WRITE_TOKEN && !/^(1|true|yes)$/i.test(process.env.PERSISTENT_UPLOADS || '');
-const STORAGE_ERROR =
-  "Photo storage isn't set up: imported photos would be saved on the server's temporary disk and disappear at the next restart. Add CLOUDINARY_URL (or BLOB_READ_WRITE_TOKEN) to the server's environment, then sync again.";
+// Imported photos must not go to a disk that is wiped on restart while the
+// database keeps pointing at them (storage.js decides; e.g. Render free +
+// Upstash without R2/Cloudinary). Then imports stop with what to set up.
+export const ephemeralPhotoStorage = () => photoDiskRisk().level === 'block';
+const storageError = () => `${photoDiskRisk().message} Then sync again.`;
 
 const ig = () => {
   const d = db();
@@ -333,7 +331,7 @@ export function syncInstagram() {
         if (story) applyStats(story, m);
       }
       const fresh = media.filter((m) => !s.imported[m.id]);
-      if (fresh.length && ephemeralPhotoStorage()) throw fail(STORAGE_ERROR, 503);
+      if (fresh.length && ephemeralPhotoStorage()) throw fail(storageError(), 503);
       // Oldest first, so stories are created in posting order.
       for (const m of media.slice().reverse()) {
         if (s.imported[m.id]) continue;
@@ -466,7 +464,7 @@ export function repairInstagramImages() {
     const broken = new Set(checks.filter(([, ok]) => !ok).map(([id]) => id));
     const out = { checked: candidates.length, broken: broken.size, redownloaded: 0, dropped: 0, unpublished: 0, failedPosts: [], otherMissing: 0 };
     if (broken.size && !token) throw fail('Connect Instagram first: broken photos are downloaded again from Instagram.');
-    if (broken.size && ephemeralPhotoStorage()) throw fail(STORAGE_ERROR, 503);
+    if (broken.size && ephemeralPhotoStorage()) throw fail(storageError(), 503);
 
     const dead = new Set();
     for (const st of stories) {
@@ -544,7 +542,7 @@ function fillFromInstagramNow() {
   return { summary: plan.summary, poolSize: plan.poolSize, likesKnown: plan.likesKnown };
 }
 
-// Replace the homepage picks and the portfolio with random most-liked
+// Replace the homepage picks and the portfolio with random
 // Instagram photos that fit each slot.
 export function fillFromInstagram() {
   return exclusive(async () => {
@@ -591,7 +589,8 @@ export function instagramStatus() {
     autoFill: Boolean(s.autoFill),
     filledAt: s.filledAt || '',
     statsAt: s.statsAt || '',
-    storageWarning: ephemeralPhotoStorage() ? STORAGE_ERROR : '',
+    // A wiped-disk problem blocks imports; an unknown host only gets the advice.
+    storageWarning: photoDiskRisk().message,
   };
 }
 

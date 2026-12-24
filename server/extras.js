@@ -14,6 +14,7 @@ import { emailEnabled, notifyAddress } from './notify.js';
 import { razorpayEnabled } from './client.js';
 import { cloudinaryEnabled } from './cloudinary.js';
 import { STORAGE } from './db.js';
+import { requireSafeStorage, photoStorage } from './storage.js';
 
 const byDateDesc = (a, b) => String(b).localeCompare(String(a));
 const ORIGINALS_PART = 100;
@@ -184,7 +185,7 @@ export function adminExtras({ originFor }) {
     save();
     res.json({ ok: true });
   });
-  r.post('/galleries/:id/photos', galleryUpload.array('files', 20), async (req, res) => {
+  r.post('/galleries/:id/photos', requireSafeStorage('gallery'), galleryUpload.array('files', 20), async (req, res) => {
     const g = gallery(req.params.id);
     if (!g) return res.status(404).json({ error: 'Not found' });
     const created = [];
@@ -447,6 +448,7 @@ export function adminExtras({ originFor }) {
       email: emailEnabled ? { to: to.replace(/^(.).*(@.*)$/, '$1…$2') } : null,
       razorpay: razorpayEnabled,
       cloudinary: cloudinaryEnabled,
+      photoStorage: photoStorage(),
       galleryStorage: galleryStorage(),
       database: STORAGE,
       instagram: Boolean(d().meta?.instagram?.token || process.env.INSTAGRAM_ACCESS_TOKEN),

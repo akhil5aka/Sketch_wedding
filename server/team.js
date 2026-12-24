@@ -17,7 +17,7 @@ import { cloudinaryEnabled, cloudinaryUploadRaw } from './cloudinary.js';
 import { ERP } from '../src/shared/erp.js';
 
 export const ROLES = ['manager', 'team'];
-const MANAGER_BLOCKED = /^\/(team|backup|restore|instagram)(\/|$)|^\/erp\/(transactions|finance|claims|sources)(\/|$)/;
+const MANAGER_BLOCKED = /^\/(team|backup|restore|instagram|storage)(\/|$)|^\/erp\/(transactions|finance|claims|sources)(\/|$)/;
 const TEAM_ALLOWED = /^\/(my-work|account|counts)(\/|$)/;
 
 export function permissions(req, res, next) {

@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { db, save, UPLOAD_DIR } from './db.js';
+import { assertCanStore } from './storage.js';
 import { signKey, verifyKey } from './auth.js';
 import { galleryStorage, photoRecord, niceName, galleryAdminPhoto, mapLimit, PREVIEW_WIDTHS, ORIGINALS_DIR, WEBP_QUALITY, WEBP_RETRY_QUALITY, WEBP_RETRY_RATIO, PREVIEW_QUALITY, GALLERY_MAX_EDGE } from './media.js';
 import { S3, s3Url, s3Head, s3PublicUrl } from './s3.js';
@@ -155,6 +156,7 @@ export function directRoutes(r, gallery) {
       if (!g) return res.status(404).json({ error: 'Not found' });
       const files = req.body?.files;
       if (!Array.isArray(files) || !files.length || files.length > MAX_PER_CALL) return res.status(400).json({ error: `Send 1–${MAX_PER_CALL} files per request.` });
+      assertCanStore('gallery');
       const storage = galleryStorage();
       const common = { storage, variantWidths: variantWidthsFor(storage), ...ENCODE };
       if (!directEnabled()) return res.json({ mode: 'server', ...common, items: [] });
