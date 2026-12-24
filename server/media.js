@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import multer from 'multer';
 import { imageSize } from 'image-size';
 import { newId, UPLOAD_DIR, DATA_DIR, STORAGE } from './db.js';
@@ -71,36 +72,98 @@ export async function photoFromBuffer(buffer, name, extra = {}) {
   return record(stored, width, height, { alt: niceName(name), ...extra });
 }
 
-// Delete the stored file of a photo we own (never the repo's public/ images),
-// plus the private original of a client-gallery photo.
-export function removePhotoFile(p) {
+// Delete one stored public file (local / Cloudinary / Vercel Blob).
+function removeStored(p) {
   if (p.cloudinaryId) cloudinaryDelete(p.cloudinaryId).catch((err) => console.error('[cloudinary] delete failed', err));
   if (p.blob) import('@vercel/blob').then(({ del }) => del(p.url)).catch((err) => console.error('[blob] delete failed', err));
   if (p.file) {
     const target = path.resolve(UPLOAD_DIR, p.file);
     if (target.startsWith(UPLOAD_DIR + path.sep)) fs.rm(target, { force: true }, () => {});
   }
+}
+
+// Delete the stored file of a photo we own (never the repo's public/ images),
+// its preview sizes, plus the private original of a client-gallery photo.
+export function removePhotoFile(p) {
+  removeStored(p);
+  for (const v of p.variants || []) removeStored(v);
   if (p.original) removeOriginal(p.original);
 }
 
-// Stream the bytes of a photo's public file (local file or remote URL).
+// Absolute path of a photo's public file on local disk (null if not local).
+export function localPhotoPath(p) {
+  if (!p.file) return null;
+  const f = path.resolve(UPLOAD_DIR, p.file);
+  return f.startsWith(UPLOAD_DIR + path.sep) ? f : null;
+}
+
+// Stream the bytes of a photo's public file (local file or remote URL). A
+// remote stream carries `size` when the server reported an exact length.
 export async function openPhoto(p) {
   if (p.file) {
-    const f = path.resolve(UPLOAD_DIR, p.file);
-    if (!f.startsWith(UPLOAD_DIR + path.sep)) throw new Error('bad path');
+    const f = localPhotoPath(p);
+    if (!f) throw new Error('bad path');
     return fs.createReadStream(f);
   }
-  if (/^https:\/\//.test(p.url)) {
-    const res = await fetch(p.url, { signal: AbortSignal.timeout(60000) });
-    if (!res.ok || !res.body) throw new Error(`download failed (${res.status})`);
-    const { Readable } = await import('node:stream');
-    return Readable.fromWeb(res.body);
-  }
+  if (/^https:\/\//.test(p.url)) return openRemote(p.url, 60000);
   throw new Error('photo not available');
 }
 
+async function openRemote(url, timeout) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+  if (!res.ok || !res.body) throw new Error(`download failed (${res.status})`);
+  const { Readable } = await import('node:stream');
+  const stream = Readable.fromWeb(res.body);
+  const len = Number(res.headers.get('content-length'));
+  // fetch decodes gzip/br bodies, so the header length only holds for identity.
+  if (len > 0 && !res.headers.get('content-encoding')) stream.size = len;
+  return stream;
+}
+
 export const photoOut = (p) =>
-  p && { id: p.id, url: p.url, width: p.width, height: p.height, ratio: p.ratio, orientation: p.orientation, alt: p.alt };
+  p && {
+    id: p.id, url: p.url, width: p.width, height: p.height, ratio: p.ratio, orientation: p.orientation, alt: p.alt,
+    ...(p.variants?.length ? { variants: p.variants.map(({ w, url }) => ({ w, url })) } : {}),
+  };
+
+// Run fn over items with at most `limit` running at once; results keep the input order.
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+  return out;
+}
+// How many big photos are encoded at once, across all requests. libwebp uses
+// one thread per image, and a ~40 MP photo needs roughly 400 MB while being
+// encoded, so this follows both the CPU count and the memory (or container
+// limit). GALLERY_CONCURRENCY overrides it.
+export const IMAGE_CONCURRENCY = (() => {
+  const set = Number(process.env.GALLERY_CONCURRENCY);
+  if (set >= 1) return Math.floor(set);
+  const limit = process.constrainedMemory?.() || 0;
+  const mem = limit > 0 && limit < os.totalmem() ? limit : os.totalmem();
+  const cpus = os.availableParallelism?.() || os.cpus().length || 1;
+  return Math.max(1, Math.min(4, cpus, Math.floor(mem / (768 * 1024 * 1024))));
+})();
+let running = 0;
+const waiting = [];
+async function withImageSlot(fn) {
+  if (running >= IMAGE_CONCURRENCY) await new Promise((resolve) => waiting.push(resolve));
+  else running++;
+  try {
+    return await fn();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
+  }
+}
 
 /* --------------------- client galleries: WebP + private original --------------------- */
 
@@ -126,23 +189,81 @@ const randomName = (ext) => `${Date.now()}-${crypto.randomBytes(8).toString('hex
 const blobEnabled = () => STORAGE === 'redis' && Boolean(process.env.BLOB_READ_WRITE_TOKEN);
 
 let sharpLib;
-const loadSharp = async () => (sharpLib ||= (await import('sharp')).default);
+const loadSharp = async () => {
+  if (!sharpLib) {
+    sharpLib = (await import('sharp')).default;
+    // Gallery images are big one-off inputs: caching their pixels only costs memory.
+    sharpLib.cache(false);
+  }
+  return sharpLib;
+};
+
+// Main client WebP. effort 2 without smartSubsample encodes a 40 MP photo
+// ~7x faster than effort 4 + smartSubsample; quality 92 (was 90) keeps the
+// overall fidelity the same (higher luma PSNR/SSIM, about equal overall PSNR).
+const WEBP_MAIN = { quality: 92, effort: 2 };
+// Smaller previews for thumbnails / the lightbox (long galleries load fast).
+export const PREVIEW_WIDTHS = [480, 1024, 2048];
+const WEBP_PREVIEW = { quality: 82, effort: 2 };
+const SHARP_IN = { failOn: 'none', limitInputPixels: false };
+
+async function encodePreviews(sharp, buffer, width) {
+  const widths = PREVIEW_WIDTHS.filter((w) => w < width);
+  return Promise.all(
+    widths.map(async (w) => {
+      // Converted to sRGB (sharp's default) so browsers show them like the main file.
+      const { data, info } = await sharp(buffer, SHARP_IN).rotate().resize({ width: w }).webp(WEBP_PREVIEW).toBuffer({ resolveWithObject: true });
+      return { w: info.width, data };
+    }),
+  );
+}
 
 // Full-resolution, high-quality WebP for clients: EXIF orientation applied,
-// colour profile kept, only shrunk past WebP's 16383 px limit.
-export async function toClientWebp(buffer) {
+// colour profile kept, only shrunk past WebP's 16383 px limit. With
+// { previews: true } also returns smaller WebPs, encoded at the same time.
+export async function toClientWebp(buffer, { previews = false, meta: known } = {}) {
   const sharp = await loadSharp();
-  const opts = { failOn: 'none', limitInputPixels: false };
-  const meta = await sharp(buffer, opts).metadata();
+  const meta = known || (await sharp(buffer, SHARP_IN).metadata());
   const w = meta.autoOrient?.width || meta.width;
   const h = meta.autoOrient?.height || meta.height;
   if (!w || !h) throw new Error('not an image');
-  let img = sharp(buffer, opts).rotate();
+  let img = sharp(buffer, SHARP_IN).rotate();
   if (w > WEBP_MAX || h > WEBP_MAX) img = img.resize({ width: WEBP_MAX, height: WEBP_MAX, fit: 'inside', withoutEnlargement: true });
   if (meta.icc && meta.space !== 'cmyk') img = img.keepIccProfile();
-  const { data, info } = await img.webp({ quality: 90, effort: 4, smartSubsample: true }).toBuffer({ resolveWithObject: true });
-  return { data, width: info.width, height: info.height, format: meta.format };
+  const [{ data, info }, variants] = await Promise.all([
+    img.webp(WEBP_MAIN).toBuffer({ resolveWithObject: true }),
+    previews ? encodePreviews(sharp, buffer, Math.min(w, WEBP_MAX)) : [],
+  ]);
+  return { data, width: info.width, height: info.height, format: meta.format, variants };
 }
+
+// Preview sizes of an existing photo (from its public file), for backfilling.
+export async function previewsFor(p) {
+  const stream = await openPhoto(p);
+  const chunks = [];
+  for await (const c of stream) chunks.push(c);
+  const buffer = Buffer.concat(chunks);
+  const sharp = await loadSharp();
+  const meta = await sharp(buffer, SHARP_IN).metadata();
+  const width = meta.autoOrient?.width || meta.width;
+  if (!width) throw new Error('not an image');
+  return storePreviews(await withImageSlot(() => encodePreviews(sharp, buffer, width)), String(p.name || p.id).replace(/\.[a-z0-9]{1,5}$/i, ''));
+}
+
+// Stores encoded previews like the main WebP. Cloudinary resizes on the fly
+// (Photo.jsx asks for w_ transforms), so no copies are kept there.
+async function storePreviews(encoded, base) {
+  if (cloudinaryEnabled || !encoded.length) return [];
+  const stored = await Promise.allSettled(encoded.map(async ({ w, data }) => ({ w, ...(await storePublicWebp(data, `${base}-${w}w`)) })));
+  const ok = stored.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (ok.length < stored.length) {
+    ok.forEach(removeStored);
+    throw stored.find((r) => r.status === 'rejected').reason;
+  }
+  return ok.sort((a, b) => a.w - b.w);
+}
+// Can this photo get stored previews? (Cloudinary photos are resized by URL.)
+export const canHavePreviews = (p) => !cloudinaryEnabled && !p.cloudinaryId && Boolean(p.file || /^https:\/\//.test(p.url || ''));
 
 async function storePublicWebp(data, base) {
   if (cloudinaryEnabled) {
@@ -199,22 +320,44 @@ const extOf = (name) => (String(name || '').match(/\.([a-z0-9]{1,5})$/i)?.[1] ||
 // A file received by galleryUpload -> photo record whose public file is a WebP
 // and whose original bytes are kept privately in `original`.
 export async function galleryPhotoFromUpload(f, extra = {}) {
-  let stored;
+  const cleanup = [];
   try {
     const buffer = f.buffer || (await fs.promises.readFile(f.path));
     const name = String(f.originalname || '').replace(/[\\/]+/g, '_').replace(/\p{Cc}+/gu, '').slice(0, 200);
-    const { data, width, height, format } = await toClientWebp(buffer);
+    // The original only needs its real type (from the file's header) to be stored,
+    // so it is written while the WebPs are being encoded.
+    const sharp = await loadSharp();
+    const meta = await sharp(buffer, SHARP_IN).metadata();
+    const { format } = meta;
     // Extension and type follow the real file content (a JPEG named .png stays a JPEG).
     const kind = KINDS[format];
     const ext = kind ? (kind.exts.includes(extOf(name)) ? `.${extOf(name)}` : `.${kind.exts[0]}`) : extOf(name) ? `.${extOf(name)}` : GALLERY_ALLOWED[f.mimetype] || '';
     const mime = kind?.mime || f.mimetype;
     const base = name.replace(/\.[a-z0-9]{1,5}$/i, '') || 'photo';
-    stored = await storePublicWebp(data, base);
     const fileName = name ? (ext && extOf(name) !== ext.slice(1) ? `${name.replace(/\.[a-z0-9]{1,5}$/i, '')}${ext}` : name) : `photo${ext}`;
-    const original = { ...(await storePrivateOriginal(buffer, ext, mime)), ext: ext.slice(1), mime, size: buffer.length, name: fileName };
-    return record(stored, width, height, { alt: niceName(name), name, format: 'webp', original, ...extra });
+
+    // Every step settles before we decide, so a failure never leaves files behind.
+    const track = (promise, undo) => promise.then((v) => (cleanup.push(() => undo(v)), v));
+    const settled = async (promises) => {
+      const rs = await Promise.allSettled(promises);
+      const bad = rs.find((r) => r.status === 'rejected');
+      if (bad) throw bad.reason;
+      return rs.map((r) => r.value);
+    };
+    const [stored0, { stored, previews, width, height }] = await settled([
+      track(storePrivateOriginal(buffer, ext, mime), removeOriginal),
+      withImageSlot(() => toClientWebp(buffer, { previews: !cloudinaryEnabled, meta })).then(async ({ data, width, height, variants }) => {
+        const [stored, previews] = await settled([
+          track(storePublicWebp(data, base), removeStored),
+          track(storePreviews(variants, base), (list) => list.forEach(removeStored)),
+        ]);
+        return { stored, previews, width, height };
+      }),
+    ]);
+    const original = { ...stored0, ext: ext.slice(1), mime, size: buffer.length, name: fileName };
+    return record(stored, width, height, { alt: niceName(name), name, format: 'webp', original, ...(previews.length ? { variants: previews } : {}), ...extra });
   } catch (err) {
-    if (stored) removePhotoFile(stored);
+    cleanup.forEach((undo) => undo());
     throw err;
   } finally {
     if (f.path) fs.rm(f.path, { force: true }, () => {});
@@ -244,6 +387,16 @@ export function clientFileInfo(p, fallbackBase = 'photo') {
   return { name: `${base}.webp`, ext: 'webp', mime: 'image/webp' };
 }
 
+// Absolute path of the original on local disk (legacy photos: their public
+// file), or null when it is stored remotely.
+export function localOriginalPath(p) {
+  const o = p.original;
+  if (!o) return localPhotoPath(p);
+  if (!o.file) return null;
+  const f = path.resolve(ORIGINALS_DIR, o.file);
+  return f.startsWith(ORIGINALS_DIR + path.sep) ? f : null;
+}
+
 // Stream the original bytes (falls back to the public file for legacy photos).
 export async function openOriginal(p) {
   const o = p.original;
@@ -255,10 +408,7 @@ export async function openOriginal(p) {
   }
   const url = o.cloudinaryId ? cloudinaryPrivateUrl(o.cloudinaryId) : o.url;
   if (!/^https:\/\//.test(url || '')) throw new Error('original not available');
-  const res = await fetch(url, { signal: AbortSignal.timeout(120000) });
-  if (!res.ok || !res.body) throw new Error(`download failed (${res.status})`);
-  const { Readable } = await import('node:stream');
-  return Readable.fromWeb(res.body);
+  return openRemote(url, 120000);
 }
 
 // Content-Disposition for a download, safe for any file name.

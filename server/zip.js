@@ -1,3 +1,5 @@
+import zlib from 'node:zlib';
+
 // Minimal streaming ZIP writer (stored, no compression: photos are already
 // compressed). Files are streamed one by one with data descriptors, so nothing
 // is held in memory. Keep each archive under 4 GB (no ZIP64).
@@ -10,11 +12,13 @@ const CRC_TABLE = (() => {
   }
   return t;
 })();
-function crc32(buf, crc = 0) {
+function crc32js(buf, crc = 0) {
   let c = crc ^ 0xffffffff;
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
+// Native (much faster) on Node >= 22.2 / 20.15.
+const crc32 = typeof zlib.crc32 === 'function' ? (buf, crc = 0) => zlib.crc32(buf, crc) >>> 0 : crc32js;
 
 function dosTime(d) {
   return {

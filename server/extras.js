@@ -3,7 +3,7 @@
 import express from 'express';
 import { db, save, newId, slugify } from './db.js';
 import { str, text, num, bool, dateStr, money } from './util.js';
-import { galleryUpload, galleryPhotoFromUpload, removePhotoFile, photoOut, openOriginal, originalInfo, attachment } from './media.js';
+import { galleryUpload, galleryPhotoFromUpload, removePhotoFile, photoOut, openOriginal, originalInfo, attachment, mapLimit, IMAGE_CONCURRENCY, previewsFor, canHavePreviews, localOriginalPath } from './media.js';
 import { writeZip } from './zip.js';
 import { hashPassword } from './auth.js';
 import { token } from './erp.js';
@@ -187,19 +187,58 @@ export function adminExtras({ originFor }) {
     if (!g) return res.status(404).json({ error: 'Not found' });
     const created = [];
     const failed = [];
-    for (const f of req.files || []) {
+    // Files are encoded in parallel (bounded); photos are added in the order they were sent.
+    const results = await mapLimit(req.files || [], IMAGE_CONCURRENCY, async (f) => {
       try {
-        const p = await galleryPhotoFromUpload(f, { galleryId: g.id });
-        d().photos.push(p);
-        g.photoIds.push(p.id);
-        created.push({ ...photoOut(p), name: p.name, hasOriginal: true, originalExt: p.original.ext });
+        return await galleryPhotoFromUpload(f, { galleryId: g.id });
       } catch (err) {
         console.error('[gallery upload]', f.originalname, err.message);
-        failed.push(f.originalname);
+        return null;
+      } finally {
+        f.buffer = null; // let the upload's memory go as soon as it is processed
       }
+    });
+    // The gallery may have been deleted while the files were being processed.
+    const live = gallery(g.id);
+    if (!live) {
+      results.forEach((p) => p && removePhotoFile(p));
+      return res.status(404).json({ error: 'Not found' });
     }
+    results.forEach((p, i) => {
+      if (!p) return failed.push(req.files[i].originalname);
+      d().photos.push(p);
+      live.photoIds.push(p.id);
+      created.push({ ...photoOut(p), name: p.name, hasOriginal: true, originalExt: p.original.ext });
+    });
     if (created.length) save();
     res.status(created.length ? 201 : 400).json({ created, failed, error: created.length ? undefined : 'No valid images were uploaded.' });
+  });
+  // Backfill preview sizes for photos uploaded before they existed. Idempotent;
+  // stops after ~20 s (serverless time limits) and reports what is left.
+  r.post('/galleries/:id/previews', async (req, res) => {
+    const g = gallery(req.params.id);
+    if (!g) return res.status(404).json({ error: 'Not found' });
+    const byId = new Map(d().photos.map((p) => [p.id, p]));
+    const todo = g.photoIds.map((id) => byId.get(id)).filter((p) => p && !Array.isArray(p.variants) && canHavePreviews(p));
+    const until = Date.now() + 20000;
+    let updated = 0;
+    let failed = 0;
+    await mapLimit(todo, IMAGE_CONCURRENCY, async (p) => {
+      if (Date.now() > until) return;
+      try {
+        const variants = await previewsFor(p);
+        const live = d().photos.find((x) => x.id === p.id);
+        if (!live || Array.isArray(live.variants)) return removePhotoFile({ variants });
+        live.variants = variants;
+        updated++;
+        save();
+      } catch (err) {
+        failed++;
+        console.error('[gallery previews]', p.id, err.message);
+      }
+    });
+    const remaining = (gallery(g.id)?.photoIds || []).map((id) => d().photos.find((p) => p.id === id)).filter((p) => p && !Array.isArray(p.variants) && canHavePreviews(p)).length;
+    res.json({ updated, failed, remaining });
   });
   r.delete('/galleries/:id/photos/:photoId', (req, res) => {
     const g = gallery(req.params.id);
@@ -220,9 +259,13 @@ export function adminExtras({ originFor }) {
       const p = g && g.photoIds.includes(req.params.photoId) && d().photos.find((x) => x.id === req.params.photoId);
       if (!p) return res.status(404).json({ error: 'Not found' });
       const info = originalInfo(p, `${g.title.replace(/[^\w -]+/g, '').trim() || 'gallery'}-${p.id.slice(0, 6)}`);
+      res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name), 'Cache-Control': 'private, no-store' });
+      // Local files: sendFile gives Content-Length, Range (resumable downloads) and ETag.
+      const local = localOriginalPath(p);
+      if (local) return res.sendFile(local, { cacheControl: false, dotfiles: 'allow' }, (err) => err && !res.headersSent && next(err));
       const stream = await openOriginal(p);
-      res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name) });
-      if (p.original?.size) res.set('Content-Length', String(p.original.size));
+      const size = stream.size || p.original?.size;
+      if (size) res.set('Content-Length', String(size));
       stream.on('error', (err) => {
         console.error('[original download]', err.message);
         if (res.headersSent) res.destroy();

@@ -7,6 +7,14 @@ import { ContactStudio, fmtDate, usePrivatePage } from './common';
 
 const keyFor = (token) => `sw_gallery_${token}`;
 
+// Warm the cache with the copy the lightbox would show for this photo on this screen.
+function preload(p) {
+  if (!p?.variants?.length) return;
+  const need = window.innerWidth * (window.devicePixelRatio || 1); // matches sizes="100vw"
+  const v = p.variants.find((x) => x.w >= need);
+  new Image().src = v ? v.url : p.url;
+}
+
 async function load(token) {
   const key = sessionStorage.getItem(keyFor(token)) || '';
   const res = await fetch(`/api/client/gallery/${token}`, { headers: key ? { 'x-gallery-key': key } : {} });
@@ -109,6 +117,11 @@ function Gallery({ token, g, gkey }) {
   }, [open, list.length]);
 
   const current = open !== null ? list[open] : null;
+  useEffect(() => {
+    if (open === null || list.length < 2) return;
+    preload(list[(open + 1) % list.length]);
+    preload(list[(open - 1 + list.length) % list.length]);
+  }, [open, list]);
   return (
     <div className="bg-ivory pb-24">
       <header className="relative flex min-h-[70vh] items-end justify-center overflow-hidden bg-ink px-6 pb-16 text-center text-white">

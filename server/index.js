@@ -38,7 +38,8 @@ const ready = (async () => {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(compression());
+// Photos and zips are already compressed: never gzip them (and keep Range working).
+app.use(compression({ filter: (req, res) => !/^(image|video|audio)\/|zip|octet-stream/i.test(String(res.getHeader('Content-Type') || '')) && compression.filter(req, res) }));
 if (process.env.TRUST_PROXY || VERCEL) app.set('trust proxy', process.env.TRUST_PROXY || true);
 
 // Load the latest data before each request, and hold the response until any

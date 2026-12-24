@@ -12,7 +12,7 @@ import { ERP } from '../src/shared/erp.js';
 import { clientQuote } from '../src/shared/quote.js';
 import { convertQuote, recordPayment, bookingTotals, invoiceFor, sendQuote, sendInvoice, sendReceipt, token } from './erp.js';
 import { notify } from './notify.js';
-import { photoOut, openPhoto, clientFileInfo, attachment } from './media.js';
+import { photoOut, openPhoto, clientFileInfo, attachment, localPhotoPath } from './media.js';
 import { writeZip } from './zip.js';
 import { signKey, verifyKey, verifyPassword } from './auth.js';
 
@@ -393,8 +393,12 @@ export function clientRouter() {
       if (single) {
         // Clients only ever get the public file: a WebP for photos uploaded with originals.
         const info = clientFileInfo(single, `${base}-${single.id.slice(0, 6)}`);
+        res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name), 'Cache-Control': 'private, no-cache' });
+        // Local files: sendFile gives Content-Length, Range (resumable downloads) and ETag.
+        const local = localPhotoPath(single);
+        if (local) return res.sendFile(local, { cacheControl: false, dotfiles: 'allow' }, (err) => err && !res.headersSent && next(err));
         const stream = await openPhoto(single);
-        res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name) });
+        if (stream.size) res.set('Content-Length', String(stream.size));
         stream.on('error', (err) => {
           console.error('[gallery download]', err.message);
           res.destroy();

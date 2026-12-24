@@ -5,9 +5,39 @@ import { Badge, Button, Card, Field, PageHeader, inputCls, useToast } from '../u
 import Toggle from '../components/Toggle';
 import { BookingSelect, ShareBox, plural, shortDate } from '../erp/util';
 
-const BATCH = 4;
+const PARALLEL = 4; // files uploading at the same time, one file per request
+const MAX_BYTES = 60 * 1024 * 1024;
 const ZIP_PART = 100;
 const isImage = (f) => f.type.startsWith('image/') || /\.tiff?$/i.test(f.name);
+const CLOUDINARY = /^https:\/\/res\.cloudinary\.com\//;
+const needsPreviews = (p) => !p.variants?.length && !CLOUDINARY.test(p.url);
+// Smallest copy that still looks sharp in a ~200px grid cell on a retina screen.
+const thumb = (p) => p.variants?.find((v) => v.w >= 400)?.url || p.url;
+
+/** Uploads one file with byte progress. Resolves { status, data }; never rejects. */
+function sendFile(path, file, onProgress) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api' + path);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (e) => onProgress(e.lengthComputable ? e.loaded : 0);
+    xhr.upload.onload = () => onProgress(file.size);
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* not JSON */
+      }
+      resolve({ status: xhr.status, data });
+    };
+    xhr.onerror = () => resolve({ status: 0, data: null });
+    xhr.onabort = () => resolve({ status: 0, data: null });
+    const form = new FormData();
+    form.append('files', file);
+    xhr.send(form);
+  });
+}
 
 /** One link per zip part (the server zips 100 originals per part). */
 function OriginalsZip({ id, count, parts, only, label, children }) {
@@ -29,11 +59,22 @@ export default function GalleryEditor({ base }) {
   const [progress, setProgress] = useState(null);
   const [password, setPassword] = useState('');
   const [filter, setFilter] = useState('all');
+  const [previewing, setPreviewing] = useState(false);
   const fileRef = useRef(null);
+  const uploading = !!progress;
 
   useEffect(() => {
     api(`/admin/galleries/${id}`).then(setG).catch((e) => toast(e.message, 'error'));
   }, [id, toast]);
+  useEffect(() => {
+    if (!uploading) return;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [uploading]);
   if (!g) return <p className="text-sm text-stone-500">Loading…</p>;
 
   const url = `${window.location.origin}/gallery/${g.token}`;
@@ -48,27 +89,67 @@ export default function GalleryEditor({ base }) {
     }
   }
   async function uploadFiles(files) {
-    const list = [...files].filter(isImage);
-    if (!list.length) return;
-    let done = 0;
+    if (progress) return;
+    const all = [...files].filter(isImage);
+    if (!all.length) return;
     const failed = [];
-    setProgress({ done, total: list.length });
-    for (let i = 0; i < list.length; i += BATCH) {
-      const form = new FormData();
-      for (const f of list.slice(i, i + BATCH)) form.append('files', f);
-      try {
-        const res = await api(`/admin/galleries/${id}/photos`, { method: 'POST', form });
-        setG((x) => ({ ...x, photos: [...x.photos, ...res.created], photoCount: x.photoCount + res.created.length }));
-        failed.push(...res.failed);
-      } catch (e) {
-        failed.push(...list.slice(i, i + BATCH).map((f) => f.name));
-        if (e.status === 413) toast('A file is over 60 MB and was skipped', 'error');
+    const tooBig = all.filter((f) => f.size > MAX_BYTES);
+    const list = all.filter((f) => f.size <= MAX_BYTES);
+    failed.push(...tooBig.map((f) => f.name));
+    if (tooBig.length) toast(`${plural(tooBig.length, 'file')} over 60 MB skipped: ${tooBig.map((f) => f.name).join(', ')}`, 'error');
+
+    const totalBytes = list.reduce((n, f) => n + f.size, 0) || 1;
+    const sent = list.map(() => 0);
+    let done = 0;
+    let shown413 = false;
+    const report = () => {
+      const bytes = sent.reduce((a, b) => a + b, 0);
+      setProgress({ done, total: list.length, pct: Math.min(100, Math.round((bytes / totalBytes) * 100)), sentAll: bytes >= totalBytes });
+    };
+    if (list.length) report();
+
+    let next = 0;
+    const worker = async () => {
+      while (next < list.length) {
+        const i = next++;
+        const f = list[i];
+        const { status, data } = await sendFile(`/admin/galleries/${id}/photos`, f, (b) => {
+          sent[i] = b;
+          report();
+        });
+        sent[i] = f.size;
+        if (status >= 200 && status < 300 && data) {
+          const created = data.created || [];
+          if (created.length) setG((x) => ({ ...x, photos: [...x.photos, ...created], photoCount: x.photoCount + created.length }));
+          failed.push(...(data.failed || []));
+          if (!created.length && !(data.failed || []).length) failed.push(f.name);
+        } else {
+          failed.push(f.name);
+          if (status === 413 && !shown413) {
+            shown413 = true;
+            toast(`${f.name} is over 60 MB and was skipped`, 'error');
+          } else if (status !== 413 && data?.error) toast(`${f.name}: ${data.error}`, 'error');
+        }
+        done++;
+        report();
       }
-      done = Math.min(list.length, i + BATCH);
-      setProgress({ done, total: list.length });
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, list.length) }, worker));
     setProgress(null);
-    toast(failed.length ? `${list.length - failed.length} uploaded, ${failed.length} failed` : `${list.length} photos uploaded`, failed.length ? 'error' : undefined);
+    const ok = all.length - failed.length;
+    toast(failed.length ? `${ok} uploaded, ${failed.length} failed${failed.length <= 5 ? `: ${failed.join(', ')}` : ''}` : `${plural(ok, 'photo')} uploaded`, failed.length ? 'error' : undefined);
+  }
+  async function makePreviews() {
+    setPreviewing(true);
+    try {
+      const out = await api(`/admin/galleries/${id}/previews`, { method: 'POST' });
+      setG(await api(`/admin/galleries/${id}`));
+      toast(out?.updated ? `Previews made for ${plural(out.updated, 'photo')}` : 'All photos already have previews');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setPreviewing(false);
+    }
   }
   async function removePhoto(p) {
     if (!window.confirm('Delete this photo from the gallery?')) return;
@@ -82,6 +163,8 @@ export default function GalleryEditor({ base }) {
     nav(`${base}/galleries`);
   }
   const favs = new Set(g.favourites);
+  const missingPreviews = g.photos.filter(needsPreviews).length;
+  const uploadLabel = progress && (progress.sentAll ? `Processing ${progress.done}/${progress.total}…` : `Uploading ${progress.done}/${progress.total} · ${progress.pct}%`);
   const shown = filter === 'favourites' ? g.photos.filter((p) => favs.has(p.id)) : g.photos;
   const message = `Hi ${g.booking?.client?.name?.split(/\s|&/)[0] || ''}! Your photos are ready 📸 Have a look, tap ♡ on your favourites for the album, and download them here:`;
 
@@ -90,7 +173,7 @@ export default function GalleryEditor({ base }) {
       <PageHeader
         title={g.title}
         subtitle={g.booking ? <>For <Link className="underline" to={`${base}/bookings/${g.bookingId}`}>{g.booking.title}</Link> · {plural(g.photoCount, 'photo')} · {plural(g.views, 'view')}</> : `${plural(g.photoCount, 'photo')} · ${plural(g.views, 'view')}`}
-        actions={<><Button variant="danger" onClick={remove}>Delete</Button><Button onClick={() => fileRef.current?.click()} disabled={!!progress}>{progress ? `Uploading ${progress.done}/${progress.total}…` : '+ Upload photos'}</Button></>}
+        actions={<><Button variant="danger" onClick={remove}>Delete</Button><Button onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? uploadLabel : '+ Upload photos'}</Button></>}
       />
       <input ref={fileRef} type="file" accept="image/*,.tif,.tiff" multiple className="hidden" onChange={(e) => { uploadFiles(e.target.files); e.target.value = ''; }} />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_340px]">
@@ -115,6 +198,11 @@ export default function GalleryEditor({ base }) {
             title="Photos"
             actions={g.photos.length > 0 && (
               <div className="flex flex-wrap items-center justify-end gap-1 text-xs">
+                {missingPreviews > 0 && (
+                  <button className="rounded bg-stone-100 px-2 py-1 hover:bg-stone-200 disabled:opacity-50" onClick={makePreviews} disabled={previewing || uploading} title={`${plural(missingPreviews, 'photo')} load slowly because they have no smaller copies yet`}>
+                    {previewing ? 'Making previews…' : `Make previews (${missingPreviews})`}
+                  </button>
+                )}
                 <OriginalsZip id={id} count={g.photos.length} label="All originals">
                   {(text) => <span className="rounded px-2 py-1 text-stone-600 underline hover:bg-stone-100">↓ {text}</span>}
                 </OriginalsZip>
@@ -137,11 +225,22 @@ export default function GalleryEditor({ base }) {
               onDrop={(e) => { e.preventDefault(); uploadFiles(e.dataTransfer.files); }}
               className="rounded-md border-2 border-dashed border-stone-200 p-3"
             >
+              {progress && (
+                <div className="mb-3">
+                  <div className="mb-1 flex justify-between text-xs text-stone-600">
+                    <span>{uploadLabel}</span>
+                    <span>{progress.sentAll ? 'Making web copies' : 'Keep this tab open'}</span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded bg-stone-100">
+                    <div className={`h-full bg-stone-900 transition-[width] ${progress.sentAll ? 'animate-pulse' : ''}`} style={{ width: `${progress.pct}%` }} />
+                  </div>
+                </div>
+              )}
               {!g.photos.length && <p className="py-12 text-center text-sm text-stone-500">Drag the edited photos here, or use “Upload photos”. Up to 60 MB each. Clients see and download a high-quality WebP copy; your originals stay private and can be downloaded here.</p>}
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
                 {shown.map((p) => (
                   <div key={p.id} className="group relative aspect-square overflow-hidden rounded bg-stone-100">
-                    <img src={p.url} alt="" loading="lazy" className="h-full w-full object-cover" />
+                    <img src={thumb(p)} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                     {favs.has(p.id) && <span className="absolute left-1 top-1 rounded-full bg-white px-1.5 text-xs text-red-600">♥</span>}
                     {g.coverId === p.id && <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 text-[10px] text-white">Cover</span>}
                     <div className="absolute inset-x-0 bottom-0 flex flex-wrap justify-end gap-1 bg-gradient-to-t from-black/60 p-1 sm:hidden sm:group-hover:flex">

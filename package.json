@@ -7,9 +7,9 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c yellow,cyan \"npm:dev:api\" \"npm:dev:web\"",
     "dev:web": "vite",
-    "dev:api": "node --watch-path=server/index.js --watch-path=server/auth.js --watch-path=server/db.js --watch-path=server/seed.js --watch-path=server/seo.js --watch-path=server/html.js --watch-path=server/erp.js --watch-path=server/util.js --watch-path=server/instagram.js --watch-path=server/quotePdf.js --watch-path=server/cloudinary.js --watch-path=server/client.js --watch-path=server/extras.js --watch-path=server/team.js --watch-path=server/reminders.js --watch-path=server/notify.js --watch-path=server/media.js --watch-path=server/zip.js --watch-path=src/shared --env-file-if-exists=.env server/index.js",
+    "dev:api": "node --watch-path=server/index.js --watch-path=server/auth.js --watch-path=server/db.js --watch-path=server/seed.js --watch-path=server/seo.js --watch-path=server/html.js --watch-path=server/erp.js --watch-path=server/util.js --watch-path=server/instagram.js --watch-path=server/quotePdf.js --watch-path=server/cloudinary.js --watch-path=server/client.js --watch-path=server/extras.js --watch-path=server/team.js --watch-path=server/reminders.js --watch-path=server/notify.js --watch-path=server/media.js --watch-path=server/zip.js --watch-path=src/shared --env-file=server/runtime.env --env-file-if-exists=.env server/index.js",
     "build": "vite build",
-    "start": "NODE_ENV=production node --env-file-if-exists=.env server/index.js",
+    "start": "NODE_ENV=production node --env-file=server/runtime.env --env-file-if-exists=.env server/index.js",
     "lint": "eslint .",
     "preview": "vite preview",
     "predeploy": "npm run build",
