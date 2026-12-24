@@ -1,7 +1,9 @@
 // Web Worker: turns one photo into a full-resolution WebP plus smaller WebP previews,
 // off the main thread so the page stays responsive while 200 photos convert.
 //
-// In:  { id, file, widths: number[], quality, previewQuality }
+// In:  { id, file, widths: number[], quality, previewQuality, retryQuality, retryRatio, maxEdge }
+//      If the WebP comes out at retryRatio (0.9) of the original's size or more, it is encoded
+//      again at retryQuality and the smaller one is kept. maxEdge caps the long side (px).
 // Out: { id, ok: true, webp: Blob, width, height, variants: [{ w, blob }] }
 //   or { id, ok: false, reason: 'decode' | 'webp' | 'unsupported' | 'error', error }
 // Any failure means "let the server convert this one instead".
@@ -31,7 +33,7 @@ function resize(src, w, h) {
   return out;
 }
 
-async function convert({ file, widths = [], quality = 0.92, previewQuality = 0.82 }) {
+async function convert({ file, widths = [], quality = 0.82, previewQuality = 0.82, retryQuality, retryRatio = 0.9, maxEdge = MAX_SIDE }) {
   if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') {
     throw fail('unsupported', "This browser can't convert photos");
   }
@@ -47,7 +49,8 @@ async function convert({ file, widths = [], quality = 0.92, previewQuality = 0.8
   let W;
   let H;
   try {
-    const scale = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+    const edge = Math.min(MAX_SIDE, maxEdge > 0 ? maxEdge : MAX_SIDE);
+    const scale = Math.min(1, edge / Math.max(bmp.width, bmp.height));
     W = Math.max(1, Math.round(bmp.width * scale));
     H = Math.max(1, Math.round(bmp.height * scale));
     full = new OffscreenCanvas(W, H);
@@ -64,9 +67,14 @@ async function convert({ file, widths = [], quality = 0.92, previewQuality = 0.8
 
   let src = full;
   try {
-    const webp = await full.convertToBlob({ type: 'image/webp', quality });
+    let webp = await full.convertToBlob({ type: 'image/webp', quality });
     // Browsers without a WebP encoder (older Safari) silently return PNG.
     if (webp.type !== 'image/webp') throw fail('webp', "This browser can't make WebP files");
+    // An already well-compressed JPEG can come out no smaller as WebP: try once more a bit lower.
+    if (retryQuality >= 0 && retryQuality < quality && webp.size >= file.size * retryRatio) {
+      const again = await full.convertToBlob({ type: 'image/webp', quality: retryQuality });
+      if (again.type === 'image/webp' && again.size < webp.size) webp = again;
+    }
 
     // Previews by width (height proportional), only when smaller than the photo, largest first so
     // each one is made from the previous (sharper and cheaper). Big ratios step down by halves.

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { focusStyle } from '../../lib/format';
 
 // Lighter image files for the visitor's screen size:
@@ -25,11 +26,14 @@ function sources(p) {
   return { src: p.url };
 }
 
-// Renders a placement ({ photo, fit, focusX, focusY }) or a bare photo.
-export default function Photo({ item, photo, className = '', style, eager = false, sizes = '100vw', ...rest }) {
+// Renders a placement ({ photo, fit, focusX, focusY }) or a bare photo. An
+// image that fails to load is hidden instead of showing a broken-image icon.
+export default function Photo({ item, photo, className = '', style, eager = false, sizes = '100vw', onError, ...rest }) {
+  const [failed, setFailed] = useState('');
   const p = photo || item?.photo;
-  if (!p) return null;
+  if (!p?.url) return null;
   const { src, srcSet } = sources(p);
+  if (failed === src) return null;
   return (
     <img
       src={src}
@@ -43,6 +47,10 @@ export default function Photo({ item, photo, className = '', style, eager = fals
       decoding="async"
       className={className}
       style={{ ...focusStyle(item), ...style }}
+      onError={(e) => {
+        setFailed(src);
+        onError?.(e);
+      }}
       {...rest}
     />
   );

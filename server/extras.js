@@ -3,7 +3,7 @@
 import express from 'express';
 import { db, save, newId, slugify } from './db.js';
 import { str, text, num, bool, dateStr, money } from './util.js';
-import { galleryUpload, galleryPhotoFromUpload, removePhotoFile, photoOut, openOriginal, originalInfo, attachment, mapLimit, IMAGE_CONCURRENCY, previewsFor, canHavePreviews, localOriginalPath, galleryStorage } from './media.js';
+import { galleryUpload, galleryPhotoFromUpload, removePhotoFile, photoOut, openOriginal, originalInfo, attachment, mapLimit, IMAGE_CONCURRENCY, previewsFor, canHavePreviews, localOriginalPath, galleryStorage, galleryAdminPhoto, needsWebpCopy, webpCopyOf } from './media.js';
 import { directRoutes } from './direct.js';
 import { S3, s3DownloadUrl } from './s3.js';
 import { writeZip } from './zip.js';
@@ -136,7 +136,7 @@ export function adminExtras({ originFor }) {
     const g = gallery(req.params.id);
     if (!g) return res.status(404).json({ error: 'Not found' });
     const byId = new Map(d().photos.map((p) => [p.id, p]));
-    res.json({ ...galleryOut(g), photos: g.photoIds.map((id) => byId.get(id)).filter(Boolean).map((p) => ({ ...photoOut(p), name: p.name || '', hasOriginal: Boolean(p.original), originalExt: originalInfo(p).ext })) });
+    res.json({ ...galleryOut(g), photos: g.photoIds.map((id) => byId.get(id)).filter(Boolean).map(galleryAdminPhoto) });
   });
   r.put('/galleries/:id', (req, res) => {
     const g = gallery(req.params.id);
@@ -210,7 +210,7 @@ export function adminExtras({ originFor }) {
       if (!p) return failed.push(req.files[i].originalname);
       d().photos.push(p);
       live.photoIds.push(p.id);
-      created.push({ ...photoOut(p), name: p.name, hasOriginal: true, originalExt: p.original.ext });
+      created.push(galleryAdminPhoto(p));
     });
     if (created.length) save();
     res.status(created.length ? 201 : 400).json({ created, failed, error: created.length ? undefined : 'No valid images were uploaded.' });
@@ -243,6 +243,34 @@ export function adminExtras({ originFor }) {
     });
     const remaining = (gallery(g.id)?.photoIds || []).map((id) => d().photos.find((p) => p.id === id)).filter((p) => p && !Array.isArray(p.variants) && canHavePreviews(p)).length;
     res.json({ updated, failed, remaining });
+  });
+  // Older photos (no private original): make their client WebP and keep the old
+  // file as the private original. Idempotent; stops after ~20 s and reports what is left.
+  r.post('/galleries/:id/webp-copies', async (req, res) => {
+    const g = gallery(req.params.id);
+    if (!g) return res.status(404).json({ error: 'Not found' });
+    const pending = () => (gallery(g.id)?.photoIds || []).map((id) => d().photos.find((p) => p.id === id)).filter((p) => p && needsWebpCopy(p));
+    const until = Date.now() + 20000;
+    let updated = 0;
+    let failed = 0;
+    await mapLimit(pending(), IMAGE_CONCURRENCY, async (p) => {
+      if (Date.now() > until) return;
+      try {
+        const { fields, old, created } = await webpCopyOf(p);
+        const live = d().photos.find((x) => x.id === p.id);
+        // Deleted or converted meanwhile: drop what was just made.
+        if (!live || !needsWebpCopy(live) || live.url !== old.url) return removePhotoFile(created);
+        Object.assign(live, fields);
+        for (const k of Object.keys(fields)) if (live[k] === undefined) delete live[k];
+        updated++;
+        save();
+        removePhotoFile(old);
+      } catch (err) {
+        failed++;
+        console.error('[gallery webp copies]', p.id, err.message);
+      }
+    });
+    res.json({ updated, failed, remaining: pending().length });
   });
   r.delete('/galleries/:id/photos/:photoId', (req, res) => {
     const g = gallery(req.params.id);

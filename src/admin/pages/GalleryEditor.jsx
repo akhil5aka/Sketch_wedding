@@ -17,6 +17,20 @@ function fmtBytes(n) {
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
   return `${Math.round(n / 1024 ** 2)} MB`;
 }
+/** "28.4 MB" / "640 KB" for one photo. */
+function fmtSize(n) {
+  if (!(n > 0)) return '';
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+/** "Original 28.4 MB → client WebP 6.1 MB (21%)" for the admin. */
+function sizeLine(p) {
+  if (p.needsWebp) return 'Older photo: clients get this same file (no WebP copy yet)';
+  const o = fmtSize(p.originalSize);
+  const w = fmtSize(p.size);
+  if (o && w) return `Original ${o} → client WebP ${w} (${Math.round((100 * p.size) / p.originalSize)}%)`;
+  return w ? `Client WebP ${w}` : '';
+}
 function fmtEta(s) {
   if (s == null || !isFinite(s)) return '';
   if (s < 60) return '~1 min left';
@@ -45,6 +59,7 @@ export default function GalleryEditor({ base }) {
   const [password, setPassword] = useState('');
   const [filter, setFilter] = useState('all');
   const [previewing, setPreviewing] = useState(false);
+  const [converting, setConverting] = useState(false);
   const [failedUploads, setFailedUploads] = useState([]); // [{ file, name, error }] kept for "Retry failed"
   const fileRef = useRef(null);
   const runRef = useRef(null);
@@ -120,6 +135,27 @@ export default function GalleryEditor({ base }) {
       setPreviewing(false);
     }
   }
+  // Older photos have no WebP copy: clients download the original file itself. Converts in rounds
+  // (the server stops after ~20 s each) until none are left.
+  async function makeWebpCopies() {
+    setConverting(true);
+    let updated = 0;
+    let failed = 0;
+    try {
+      for (let round = 0; round < 200; round++) {
+        const out = await api(`/admin/galleries/${id}/webp-copies`, { method: 'POST' });
+        updated += out?.updated || 0;
+        failed += out?.failed || 0;
+        setG(await api(`/admin/galleries/${id}`));
+        if (!out?.remaining || (!out.updated && out.failed)) break;
+      }
+      toast(failed ? `WebP copies made for ${plural(updated, 'photo')}, ${failed} failed` : `WebP copies made for ${plural(updated, 'photo')}`, failed ? 'error' : undefined);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setConverting(false);
+    }
+  }
   async function removePhoto(p) {
     if (!window.confirm('Delete this photo from the gallery?')) return;
     await api(`/admin/galleries/${id}/photos/${p.id}`, { method: 'DELETE' });
@@ -133,6 +169,7 @@ export default function GalleryEditor({ base }) {
   }
   const favs = new Set(g.favourites);
   const missingPreviews = g.photos.filter(needsPreviews).length;
+  const missingWebp = g.photos.filter((p) => p.needsWebp).length;
   const uploadLabel = progress && `Uploading ${progress.done}/${progress.total}`;
   const pct = progress ? Math.min(100, Math.round((progress.bytesSent / progress.bytesTotal) * 100)) : 0;
   const uploadDetail =
@@ -179,6 +216,11 @@ export default function GalleryEditor({ base }) {
             title="Photos"
             actions={g.photos.length > 0 && (
               <div className="flex flex-wrap items-center justify-end gap-1 text-xs">
+                {missingWebp > 0 && (
+                  <button className="rounded bg-amber-100 px-2 py-1 text-amber-900 hover:bg-amber-200 disabled:opacity-50" onClick={makeWebpCopies} disabled={converting || previewing || uploading} title={`${plural(missingWebp, 'older photo')} have no compressed WebP copy, so clients download the full original file. This makes the WebP and keeps the original private.`}>
+                    {converting ? 'Making WebP copies…' : `Make WebP copies for older photos (${missingWebp})`}
+                  </button>
+                )}
                 {missingPreviews > 0 && (
                   <button className="rounded bg-stone-100 px-2 py-1 hover:bg-stone-200 disabled:opacity-50" onClick={makePreviews} disabled={previewing || uploading} title={`${plural(missingPreviews, 'photo')} load slowly because they have no smaller copies yet`}>
                     {previewing ? 'Making previews…' : `Make previews (${missingPreviews})`}
@@ -241,10 +283,15 @@ export default function GalleryEditor({ base }) {
               {!g.photos.length && <p className="py-12 text-center text-sm text-stone-500">Drag the edited photos here, or use “Upload photos”. Up to 60 MB each. Your browser makes the high-quality WebP copies and uploads straight to storage, so keep this tab open until it finishes.</p>}
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
                 {shown.map((p) => (
-                  <div key={p.id} className="group relative aspect-square overflow-hidden rounded bg-stone-100">
+                  <div key={p.id} className="group relative aspect-square overflow-hidden rounded bg-stone-100" title={[p.name, sizeLine(p)].filter(Boolean).join('\n')}>
                     <img src={thumb(p)} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                     {favs.has(p.id) && <span className="absolute left-1 top-1 rounded-full bg-white px-1.5 text-xs text-red-600">♥</span>}
                     {g.coverId === p.id && <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 text-[10px] text-white">Cover</span>}
+                    {(p.size > 0 || p.needsWebp) && (
+                      <span className={`absolute right-1 top-1 rounded px-1 text-[10px] ${p.needsWebp ? 'bg-amber-100 text-amber-900' : 'bg-black/55 text-white'}`}>
+                        {p.needsWebp ? 'No WebP' : `${fmtSize(p.originalSize) ? `${fmtSize(p.originalSize)} → ` : ''}${fmtSize(p.size)}`}
+                      </span>
+                    )}
                     <div className="absolute inset-x-0 bottom-0 flex flex-wrap justify-end gap-1 bg-gradient-to-t from-black/60 p-1 sm:hidden sm:group-hover:flex">
                       {p.hasOriginal && <a className="rounded bg-white/90 px-1.5 text-[11px]" href={`/api/admin/galleries/${id}/photos/${p.id}/original`} download title={`Download the original${p.originalExt ? ` (.${p.originalExt})` : ''}`}>Original</a>}
                       <button className="rounded bg-white/90 px-1.5 text-[11px]" onClick={() => update({ coverId: p.id }, 'Cover set')}>Cover</button>

@@ -17,7 +17,47 @@ export default function InstagramPanel({ onImported }) {
   const toast = useToast();
   const { data: status, setData } = useApi('/admin/instagram');
   const [syncing, setSyncing] = useState(false);
+  const [busy, setBusy] = useState('');
   const [open, setOpen] = useState(false);
+
+  // Repair / likes / fill: one at a time, each ends with a toast.
+  async function run(kind, path, describe) {
+    setBusy(kind);
+    try {
+      const out = await api(path, { method: 'POST' });
+      setData(out.status);
+      toast(describe(out));
+      if (kind !== 'likes') onImported?.();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  const repair = () =>
+    run('repair', '/admin/instagram/repair', (o) => {
+      if (!o.broken) return `All ${o.checked} Instagram photos are fine${o.otherMissing ? ` (${o.otherMissing} uploaded photos have missing files: upload them again)` : ''}`;
+      const parts = [`${o.redownloaded} of ${o.broken} broken photos downloaded again`];
+      if (o.dropped) parts.push(`${o.dropped} links to unrecoverable photos removed`);
+      if (o.unpublished) parts.push(`${o.unpublished} empty ${o.unpublished === 1 ? 'story' : 'stories'} unpublished`);
+      if (o.otherMissing) parts.push(`${o.otherMissing} uploaded photos have missing files`);
+      return parts.join(' · ');
+    });
+
+  const likes = () =>
+    run('likes', '/admin/instagram/likes', (o) =>
+      !o.posts
+        ? 'No imported posts yet'
+        : o.likesHidden === o.found && o.found
+          ? `Instagram didn't return like counts (likes hidden, or reconnect Instagram with a Business / Creator account)`
+          : `Likes updated for ${o.updated} of ${o.posts} posts${o.found < o.posts ? ` (${o.posts - o.found} no longer on Instagram)` : ''}`,
+    );
+
+  const fill = () => {
+    if (!window.confirm('Replace the photos on the homepage (hero, intro, banner, featured gallery) and the portfolio with random picks from your most-liked Instagram photos?\n\nYour current picks will be replaced.')) return;
+    run('fill', '/admin/instagram/fill', fillSummary);
+  };
 
   async function sync() {
     setSyncing(true);
@@ -27,7 +67,7 @@ export default function InstagramPanel({ onImported }) {
       const n = out.created.length;
       if (n) {
         const live = out.created.filter((c) => c.published).length;
-        toast(`${n} new ${n === 1 ? 'story' : 'stories'} from Instagram${live === n ? ', now live' : ' saved as drafts'}`);
+        toast(`${n} new ${n === 1 ? 'story' : 'stories'} from Instagram${live === n ? ', now live' : ' saved as drafts'}${out.filled ? '. Homepage & portfolio refreshed' : ''}`);
         onImported?.();
       } else toast('No new Instagram posts');
     } catch (e) {
@@ -70,6 +110,19 @@ export default function InstagramPanel({ onImported }) {
               {` · ${status.imported} ${status.imported === 1 ? 'story' : 'stories'} imported`}
             </p>
             {status.lastError && <p className="text-red-600">Last sync failed: {status.lastError}</p>}
+            {status.storageWarning && <p className="text-amber-700">{status.storageWarning}</p>}
+            {status.autoFill && <p className="text-stone-500">Homepage &amp; portfolio are refreshed after each sync that brings new posts.</p>}
+            <div className="flex flex-wrap gap-2 pt-3">
+              <Button variant="ghost" onClick={repair} disabled={Boolean(busy)} title="Download photos of imported stories again if their files are missing">
+                {busy === 'repair' ? 'Repairing…' : 'Repair images'}
+              </Button>
+              <Button variant="ghost" onClick={likes} disabled={Boolean(busy)} title="Read the like counts of imported posts again">
+                {busy === 'likes' ? 'Reading likes…' : 'Refresh likes'}
+              </Button>
+              <Button variant="ghost" onClick={fill} disabled={Boolean(busy)} title="Random most-liked Instagram photos, matched to each slot's shape">
+                {busy === 'fill' ? 'Filling…' : 'Fill homepage & portfolio from Instagram'}
+              </Button>
+            </div>
           </div>
         ) : (
           <p className="text-sm text-stone-600">
@@ -107,6 +160,7 @@ function InstagramSettings({ status, onClose, onSaved, onDisconnected }) {
     hashtag: status.hashtag,
     autoPublish: status.autoPublish,
     category: status.category,
+    autoFill: status.autoFill,
     onlyNew: false,
   });
   const [busy, setBusy] = useState(false);
@@ -181,6 +235,12 @@ function InstagramSettings({ status, onClose, onSaved, onDisconnected }) {
             <Toggle checked={form.autoPublish} onChange={set('autoPublish')} label={form.autoPublish ? 'Publish right away' : 'Save as draft'} />
           </Group>
         </div>
+        <Group
+          label="Homepage & portfolio"
+          hint={form.autoFill ? 'After each sync that brings new posts, the homepage and portfolio get fresh random picks from your most-liked Instagram photos.' : 'Your homepage and portfolio picks only change when you edit them (or use “Fill homepage & portfolio”).'}
+        >
+          <Toggle checked={form.autoFill} onChange={set('autoFill')} label="Refresh homepage & portfolio after each sync" />
+        </Group>
         {needToken && (
           <label className="flex items-start gap-2 text-stone-600">
             <input type="checkbox" className="mt-0.5" checked={form.onlyNew} onChange={(e) => set('onlyNew')(e.target.checked)} />
@@ -194,6 +254,11 @@ function InstagramSettings({ status, onClose, onSaved, onDisconnected }) {
       </div>
     </Modal>
   );
+}
+
+function fillSummary(o) {
+  const parts = o.summary.map((x) => `${x.label.replace(/^Home · /, '')}: ${x.added} new${x.note ? ` (${x.note})` : ''}`);
+  return `${o.likesKnown ? 'Most-liked' : 'Newest'} Instagram photos placed. ${parts.join(' · ')}`;
 }
 
 function Group({ label, hint, children }) {

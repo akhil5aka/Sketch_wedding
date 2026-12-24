@@ -16,7 +16,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { db, save, UPLOAD_DIR } from './db.js';
 import { signKey, verifyKey } from './auth.js';
-import { galleryStorage, photoRecord, niceName, photoOut, mapLimit, PREVIEW_WIDTHS, ORIGINALS_DIR } from './media.js';
+import { galleryStorage, photoRecord, niceName, galleryAdminPhoto, mapLimit, PREVIEW_WIDTHS, ORIGINALS_DIR, WEBP_QUALITY, WEBP_RETRY_QUALITY, WEBP_RETRY_RATIO, PREVIEW_QUALITY, GALLERY_MAX_EDGE } from './media.js';
 import { S3, s3Url, s3Head, s3PublicUrl } from './s3.js';
 import { CLOUDINARY_FOLDER, cloudinaryMaxBytes, cloudinaryDirectTarget, cloudinaryImageUrl } from './cloudinary.js';
 
@@ -26,8 +26,14 @@ const TARGET_TTL_S = 12 * 60 * 60;
 const MAX_PER_CALL = 100;
 // Largest original accepted (S3 / Blob / local disk). The local driver's PUT route uses the same cap.
 const MAX_BYTES = Math.max(1, Number(process.env.GALLERY_MAX_MB) || 80) * MB;
-const WEBP_QUALITY = 0.92;
-const PREVIEW_QUALITY = 0.82;
+// Same encoder settings as the server path (media.js): GALLERY_WEBP_QUALITY, GALLERY_MAX_EDGE.
+const ENCODE = {
+  webpQuality: WEBP_QUALITY / 100,
+  webpRetryQuality: WEBP_RETRY_QUALITY / 100,
+  webpRetryRatio: WEBP_RETRY_RATIO,
+  previewQuality: PREVIEW_QUALITY / 100,
+  maxEdge: GALLERY_MAX_EDGE,
+};
 
 // Accepted originals: extension -> type. (RAW files cannot be converted in a browser.)
 const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', jpe: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', tif: 'image/tiff', tiff: 'image/tiff', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif' };
@@ -150,7 +156,7 @@ export function directRoutes(r, gallery) {
       const files = req.body?.files;
       if (!Array.isArray(files) || !files.length || files.length > MAX_PER_CALL) return res.status(400).json({ error: `Send 1–${MAX_PER_CALL} files per request.` });
       const storage = galleryStorage();
-      const common = { storage, variantWidths: variantWidthsFor(storage), webpQuality: WEBP_QUALITY, previewQuality: PREVIEW_QUALITY };
+      const common = { storage, variantWidths: variantWidthsFor(storage), ...ENCODE };
       if (!directEnabled()) return res.json({ mode: 'server', ...common, items: [] });
       const driver = drivers[storage];
       const max = storage === 'cloudinary' ? cloudinaryMaxBytes : MAX_BYTES;
@@ -213,7 +219,9 @@ export function directRoutes(r, gallery) {
           const stored = { url: url(k.webp, webp), file: null, ...k.webp };
           const previews = variants.map((v, i) => ({ ...v, url: url(v, vs[i]), ...(v.file ? {} : { file: null }) })).sort((a, b) => a.w - b.w);
           const original = { ...k.original, ...(orig.url ? { url: orig.url } : {}), ext: k.e, mime: k.m, size: orig.size || k.z, name: k.fn };
-          return { uploadId, key: `${k.s}:${k.webp.s3Key || k.webp.cloudinaryId || k.webp.pathname || k.webp.file}`, stored, previews, original, width, height, name: k.n, storage: k.s };
+          // Real size from storage when it was checked; Cloudinary isn't checked, so the browser's figure.
+          const webpSize = webp.size || Math.round(Number(it.webpSize)) || 0;
+          return { uploadId, key: `${k.s}:${k.webp.s3Key || k.webp.cloudinaryId || k.webp.pathname || k.webp.file}`, stored, previews, original, width, height, webpSize, name: k.n, storage: k.s };
         } catch (err) {
           console.error('[gallery direct finish]', err.message);
           return fail('Could not check the upload. Try again.');
@@ -222,7 +230,7 @@ export function directRoutes(r, gallery) {
       const live = gallery(g.id);
       if (!live) return res.status(404).json({ error: 'Not found' });
       const created = [];
-      const out = (p) => created.push({ ...photoOut(p), name: p.name, hasOriginal: true, originalExt: p.original.ext });
+      const out = (p) => created.push(galleryAdminPhoto(p));
       let added = 0;
       for (const c of checked) {
         if (!c) continue;
@@ -233,7 +241,7 @@ export function directRoutes(r, gallery) {
           continue;
         }
         const p = photoRecord(c.stored, c.width, c.height, {
-          alt: niceName(c.name), name: c.name, format: 'webp', original: c.original, galleryId: live.id, uploadKey: c.key,
+          alt: niceName(c.name), name: c.name, format: 'webp', ...(c.webpSize > 0 ? { size: c.webpSize } : {}), original: c.original, galleryId: live.id, uploadKey: c.key,
           ...(c.storage === 'cloudinary' ? {} : { variants: c.previews }),
         });
         db().photos.push(p);

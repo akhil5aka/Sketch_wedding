@@ -216,12 +216,24 @@ const loadSharp = async () => {
 };
 
 // Main client WebP. effort 2 without smartSubsample encodes a 40 MP photo
-// ~7x faster than effort 4 + smartSubsample; quality 92 (was 90) keeps the
-// overall fidelity the same (higher luma PSNR/SSIM, about equal overall PSNR).
-const WEBP_MAIN = { quality: 92, effort: 2 };
+// ~7x faster than effort 4 + smartSubsample at about the same fidelity.
+// Quality 82 (GALLERY_WEBP_QUALITY, 0–100): re-encoding an already-compressed
+// JPEG at 92 made WebPs 7–50% LARGER than a typical exported JPEG; 82 is
+// 30–60% of a camera/high-quality JPEG and still visually the same at normal
+// viewing. If the WebP still comes out at 90% or more of the original's size
+// it is encoded once more 10 points lower and the smaller file is kept.
+const envQuality = Number(process.env.GALLERY_WEBP_QUALITY);
+export const WEBP_QUALITY = process.env.GALLERY_WEBP_QUALITY && envQuality >= 0 && envQuality <= 100 ? Math.round(envQuality) : 82;
+export const WEBP_RETRY_QUALITY = Math.max(0, WEBP_QUALITY - 10);
+export const WEBP_RETRY_RATIO = 0.9;
+// Optional cap on the client WebP's long edge (GALLERY_MAX_EDGE, px); off by default (full resolution).
+const envEdge = Math.round(Number(process.env.GALLERY_MAX_EDGE));
+export const GALLERY_MAX_EDGE = envEdge >= 500 && envEdge < WEBP_MAX ? envEdge : WEBP_MAX;
+const WEBP_MAIN = { quality: WEBP_QUALITY, effort: 2 };
 // Smaller previews for thumbnails / the lightbox (long galleries load fast).
 export const PREVIEW_WIDTHS = [480, 1024, 2048];
-const WEBP_PREVIEW = { quality: 82, effort: 2 };
+export const PREVIEW_QUALITY = 82;
+const WEBP_PREVIEW = { quality: PREVIEW_QUALITY, effort: 2 };
 const SHARP_IN = { failOn: 'none', limitInputPixels: false };
 
 async function encodePreviews(sharp, buffer, width) {
@@ -235,22 +247,33 @@ async function encodePreviews(sharp, buffer, width) {
   );
 }
 
-// Full-resolution, high-quality WebP for clients: EXIF orientation applied,
-// colour profile kept, only shrunk past WebP's 16383 px limit. With
+// Full-resolution WebP for clients: EXIF orientation applied, colour profile
+// kept, only shrunk past WebP's 16383 px limit (or GALLERY_MAX_EDGE). With
 // { previews: true } also returns smaller WebPs, encoded at the same time.
-export async function toClientWebp(buffer, { previews = false, meta: known } = {}) {
+// `originalSize` (bytes) turns on the "not smaller than the original" retry.
+export async function toClientWebp(buffer, { previews = false, meta: known, originalSize = buffer.length } = {}) {
   const sharp = await loadSharp();
   const meta = known || (await sharp(buffer, SHARP_IN).metadata());
   const w = meta.autoOrient?.width || meta.width;
   const h = meta.autoOrient?.height || meta.height;
   if (!w || !h) throw new Error('not an image');
-  let img = sharp(buffer, SHARP_IN).rotate();
-  if (w > WEBP_MAX || h > WEBP_MAX) img = img.resize({ width: WEBP_MAX, height: WEBP_MAX, fit: 'inside', withoutEnlargement: true });
-  if (meta.icc && meta.space !== 'cmyk') img = img.keepIccProfile();
-  const [{ data, info }, variants] = await Promise.all([
-    img.webp(WEBP_MAIN).toBuffer({ resolveWithObject: true }),
-    previews ? encodePreviews(sharp, buffer, Math.min(w, WEBP_MAX)) : [],
+  const edge = GALLERY_MAX_EDGE;
+  const pipeline = () => {
+    let img = sharp(buffer, SHARP_IN).rotate();
+    if (w > edge || h > edge) img = img.resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true });
+    if (meta.icc && meta.space !== 'cmyk') img = img.keepIccProfile();
+    return img;
+  };
+  const scale = Math.min(1, edge / Math.max(w, h));
+  const [first, variants] = await Promise.all([
+    pipeline().webp(WEBP_MAIN).toBuffer({ resolveWithObject: true }),
+    previews ? encodePreviews(sharp, buffer, Math.round(w * scale)) : [],
   ]);
+  let { data, info } = first;
+  if (originalSize > 0 && data.length >= originalSize * WEBP_RETRY_RATIO && WEBP_RETRY_QUALITY < WEBP_QUALITY) {
+    const again = await pipeline().webp({ ...WEBP_MAIN, quality: WEBP_RETRY_QUALITY }).toBuffer({ resolveWithObject: true });
+    if (again.data.length < data.length) ({ data, info } = again);
+  }
   return { data, width: info.width, height: info.height, format: meta.format, variants };
 }
 
@@ -374,18 +397,18 @@ export async function galleryPhotoFromUpload(f, extra = {}) {
       if (bad) throw bad.reason;
       return rs.map((r) => r.value);
     };
-    const [stored0, { stored, previews, width, height }] = await settled([
+    const [stored0, { stored, previews, width, height, size }] = await settled([
       track(storePrivateOriginal(buffer, ext, mime), removeOriginal),
       withImageSlot(() => toClientWebp(buffer, { previews: !galleryOnCloudinary(), meta })).then(async ({ data, width, height, variants }) => {
         const [stored, previews] = await settled([
           track(storePublicWebp(data, base), removeStored),
           track(storePreviews(variants, base), (list) => list.forEach(removeStored)),
         ]);
-        return { stored, previews, width, height };
+        return { stored, previews, width, height, size: data.length };
       }),
     ]);
     const original = { ...stored0, ext: ext.slice(1), mime, size: buffer.length, name: fileName };
-    return photoRecord(stored, width, height, { alt: niceName(name), name, format: 'webp', original, ...(previews.length ? { variants: previews } : {}), ...extra });
+    return photoRecord(stored, width, height, { alt: niceName(name), name, format: 'webp', size, original, ...(previews.length ? { variants: previews } : {}), ...extra });
   } catch (err) {
     cleanup.forEach((undo) => undo());
     throw err;
@@ -393,6 +416,54 @@ export async function galleryPhotoFromUpload(f, extra = {}) {
     if (f.path) fs.rm(f.path, { force: true }, () => {});
   }
 }
+
+// Older gallery photos (uploaded before WebP copies existed) have one public
+// file that clients download as is. This makes their client WebP (+ previews)
+// and keeps the old file as the private original, so clients get the WebP.
+// Returns the fields to merge into the photo, and `old` (files to delete
+// once the record is saved) — or throws, leaving nothing behind.
+export const needsWebpCopy = (p) => !p.original && p.format !== 'webp' && Boolean(p.s3Key || p.file || p.cloudinaryId || p.blob || /^https:\/\//.test(p.url || ''));
+export async function webpCopyOf(p) {
+  const stream = await openPhoto(p);
+  const chunks = [];
+  for await (const c of stream) chunks.push(c);
+  const buffer = Buffer.concat(chunks);
+  const sharp = await loadSharp();
+  const meta = await sharp(buffer, SHARP_IN).metadata();
+  const kind = KINDS[meta.format];
+  if (!kind) throw new Error('not a supported image');
+  const ext = kind.exts.includes(LEGACY_EXT(p.url)) ? LEGACY_EXT(p.url) : kind.exts[0];
+  const base = String(p.name || p.alt || 'photo').replace(/\.[a-z0-9]{1,5}$/i, '').slice(0, 150) || 'photo';
+  const cleanup = [];
+  try {
+    const original0 = await storePrivateOriginal(buffer, `.${ext}`, kind.mime);
+    cleanup.push(() => removeOriginal(original0));
+    const { data, width, height, variants } = await withImageSlot(() => toClientWebp(buffer, { previews: !galleryOnCloudinary(), meta }));
+    const stored = await storePublicWebp(data, base);
+    cleanup.push(() => removeStored(stored));
+    const previews = await storePreviews(variants, base);
+    const name = withExt(String(p.name || base), ext);
+    const fields = {
+      url: stored.url, file: null, s3Key: undefined, s3Bucket: undefined, cloudinaryId: undefined, blob: undefined, ...stored,
+      width, height, ratio: +(width / height).toFixed(4), orientation: orientationOf(width / height),
+      format: 'webp', size: data.length, original: { ...original0, ext, mime: kind.mime, size: buffer.length, name },
+      variants: previews.length ? previews : undefined,
+    };
+    // The old public file and old previews go once the record points at the new files.
+    const old = { url: p.url, file: p.file, s3Key: p.s3Key, s3Bucket: p.s3Bucket, cloudinaryId: p.cloudinaryId, blob: p.blob, variants: p.variants };
+    return { fields, old, created: { ...stored, variants: previews, original: fields.original } };
+  } catch (err) {
+    cleanup.forEach((undo) => undo());
+    throw err;
+  }
+}
+// What the admin sees for a gallery photo: sizes of the client WebP and the original.
+export const galleryAdminPhoto = (p) => ({
+  ...photoOut(p), name: p.name || '', hasOriginal: Boolean(p.original), originalExt: originalInfo(p).ext,
+  ...(needsWebpCopy(p) ? { needsWebp: true } : {}),
+  ...(p.size > 0 ? { size: p.size } : {}),
+  ...(p.original?.size > 0 ? { originalSize: p.original.size } : {}),
+});
 
 const LEGACY_EXT = (url) => (String(url || '').match(/\.(jpe?g|png|webp|gif|avif|tiff?)(\?|$)/i)?.[1] || 'jpg').toLowerCase();
 const MIME_OF = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', tif: 'image/tiff', tiff: 'image/tiff' };

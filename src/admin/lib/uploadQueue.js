@@ -549,7 +549,14 @@ export function runUpload({
       const derived = ahead.run(async () => {
         let r;
         try {
-          r = await pool.convert(e.file, { widths: res.variantWidths || [], quality: res.webpQuality ?? 0.92, previewQuality: res.previewQuality ?? 0.82 }, sig);
+          r = await pool.convert(e.file, {
+            widths: res.variantWidths || [],
+            quality: res.webpQuality ?? 0.82,
+            previewQuality: res.previewQuality ?? 0.82,
+            retryQuality: res.webpRetryQuality,
+            retryRatio: res.webpRetryRatio ?? 0.9,
+            maxEdge: res.maxEdge,
+          }, sig);
         } catch (err) {
           if (isAbort(err)) throw err;
           fallbackReason = err.message;

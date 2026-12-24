@@ -15,7 +15,8 @@ import { teamRouter, permissions } from './team.js';
 import { startDailyJobs } from './reminders.js';
 import { notify } from './notify.js';
 import { LEAD_SOURCES, channelOf } from '../src/shared/erp.js';
-import { syncInstagram, instagramStatus, connectInstagram, updateInstagramOptions, disconnectInstagram, markExistingAsSeen, startInstagramSync } from './instagram.js';
+import { syncInstagram, instagramStatus, connectInstagram, updateInstagramOptions, disconnectInstagram, markExistingAsSeen, startInstagramSync, repairInstagramImages, refreshInstagramStats, fillFromInstagram } from './instagram.js';
+import { photoAvailable } from './available.js';
 import { SECTIONS, SIZES, ALIGNS, FITS, orientationOf, STORY_CATEGORIES } from '../src/shared/sections.js';
 
 const PROD = process.env.NODE_ENV === 'production';
@@ -75,6 +76,11 @@ const num = (v, min, max, dflt) => {
 const oneOf = (v, list, dflt) => (list.includes(v) ? v : dflt);
 const dateStr = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '');
 const photoById = (id) => db().photos.find((p) => p.id === id);
+// A photo to show on a public page: it exists and its file is still there.
+const livePhoto = (id) => {
+  const p = id && photoById(id);
+  return p && photoAvailable(p) ? p : null;
+};
 const notFound = (res, what = 'Not found') => res.status(404).json({ error: what });
 
 function cleanPlacement(x) {
@@ -108,7 +114,7 @@ function cleanBlocks(arr) {
   return out;
 }
 
-const resolve = (items) => (items || []).map((pl) => ({ ...pl, photo: photoOut(photoById(pl.photoId)) })).filter((pl) => pl.photo);
+const resolve = (items) => (items || []).map((pl) => ({ ...pl, photo: photoOut(livePhoto(pl.photoId)) })).filter((pl) => pl.photo);
 const resolveBlocks = (blocks) =>
   (blocks || [])
     .map((b) => {
@@ -124,13 +130,13 @@ const resolveBlocks = (blocks) =>
 const storySummary = (s) => ({
   id: s.id, slug: s.slug, couple: s.couple, title: s.title, date: s.date, location: s.location,
   category: s.category, excerpt: s.excerpt, published: s.published,
-  cover: photoOut(photoById(s.coverId)) || resolve(s.gallery)[0]?.photo || null,
+  cover: photoOut(livePhoto(s.coverId)) || resolve(s.gallery)[0]?.photo || null,
   photoCount: s.gallery.length,
   fromInstagram: Boolean(s.instagram),
 });
 const postSummary = (p) => ({
   id: p.id, slug: p.slug, title: p.title, excerpt: p.excerpt, tags: p.tags, published: p.published,
-  publishedAt: p.publishedAt, updatedAt: p.updatedAt, cover: photoOut(photoById(p.coverId)),
+  publishedAt: p.publishedAt, updatedAt: p.updatedAt, cover: photoOut(livePhoto(p.coverId)),
 });
 const byDateDesc = (a, b) => String(b).localeCompare(String(a));
 
@@ -163,7 +169,7 @@ api.get('/stories/:slug', (req, res) => {
   res.json({
     ...storySummary(s),
     body: s.body,
-    banner: photoOut(photoById(s.bannerId)) || storySummary(s).cover,
+    banner: photoOut(livePhoto(s.bannerId)) || storySummary(s).cover,
     gallery: resolve(s.gallery),
     prev: list[i - 1] ? { slug: list[i - 1].slug, couple: list[i - 1].couple } : null,
     next: list[i + 1] ? { slug: list[i + 1].slug, couple: list[i + 1].couple } : null,
@@ -505,6 +511,21 @@ admin.put('/instagram', wrap(async (req, res) => {
 }));
 admin.post('/instagram/sync', wrap(async (_req, res) => {
   const out = await syncInstagram();
+  res.json({ ...out, status: instagramStatus() });
+}));
+// Download broken imported photos again (fresh links from Instagram).
+admin.post('/instagram/repair', wrap(async (_req, res) => {
+  const out = await repairInstagramImages();
+  res.json({ ...out, status: instagramStatus() });
+}));
+// Re-read like / comment counts of imported posts.
+admin.post('/instagram/likes', wrap(async (_req, res) => {
+  const out = await refreshInstagramStats();
+  res.json({ ...out, status: instagramStatus() });
+}));
+// Replace the homepage picks and portfolio with most-liked Instagram photos.
+admin.post('/instagram/fill', wrap(async (_req, res) => {
+  const out = await fillFromInstagram();
   res.json({ ...out, status: instagramStatus() });
 }));
 admin.delete('/instagram', wrap(async (_req, res) => {

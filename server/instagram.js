@@ -12,8 +12,11 @@
 // The access token comes from the admin panel (stored in the database, never
 // sent back to the browser) or from INSTAGRAM_ACCESS_TOKEN. Long-lived tokens
 // last 60 days; this module renews them weekly.
-import { db, save, refresh, newId, uniqueSlug } from './db.js';
-import { photoFromBuffer } from './media.js';
+import { db, save, refresh, newId, uniqueSlug, STORAGE } from './db.js';
+import { photoFromBuffer, removePhotoFile, mapLimit } from './media.js';
+import { cloudinaryEnabled } from './cloudinary.js';
+import { photoAvailable, photoReachable, forgetAvailability } from './available.js';
+import { planFill } from './autofill.js';
 import { STORY_CATEGORIES } from '../src/shared/sections.js';
 
 const GRAPH = (process.env.INSTAGRAM_GRAPH_URL || 'https://graph.instagram.com').replace(/\/+$/, '');
@@ -25,7 +28,22 @@ const REFRESH_AFTER_MS = 7 * 24 * 3600 * 1000;
 const POSTS_PER_SYNC = 25;
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 
-export const DEFAULT_IG = { mode: 'all', hashtag: '#sketchstory', autoPublish: false, category: 'Wedding' };
+export const DEFAULT_IG = { mode: 'all', hashtag: '#sketchstory', autoPublish: false, category: 'Wedding', autoFill: false };
+
+// Post fields read from the Graph API. like_count / comments_count come with
+// Business and Creator accounts (both the Instagram-login and the Facebook /
+// unified-login APIs); they are simply missing when the owner hides likes.
+const MEDIA_FIELDS = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count,children{id,media_type,media_url,thumbnail_url}';
+const STATS_FIELDS = 'id,like_count,comments_count';
+const countOf = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
+
+// The database survives restarts (Redis) but the server's own disk does not:
+// photos saved there would turn into broken images after the next restart.
+// PERSISTENT_UPLOADS=1 says the upload folder is on a persistent disk.
+export const ephemeralPhotoStorage = () =>
+  STORAGE === 'redis' && !cloudinaryEnabled && !process.env.BLOB_READ_WRITE_TOKEN && !/^(1|true|yes)$/i.test(process.env.PERSISTENT_UPLOADS || '');
+const STORAGE_ERROR =
+  "Photo storage isn't set up: imported photos would be saved on the server's temporary disk and disappear at the next restart. Add CLOUDINARY_URL (or BLOB_READ_WRITE_TOKEN) to the server's environment, then sync again.";
 
 const ig = () => {
   const d = db();
@@ -82,21 +100,41 @@ async function resolveAccount(token) {
   throw new Error(`This token works, but no Instagram account is attached to it. When you generate it, choose the Instagram account (Business or Creator) and allow access to it${errors.length ? ` (Meta said: ${errors[0]})` : ''}.`);
 }
 
-async function fetchRecent(token, s) {
-  const fields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,children{id,media_type,media_url,thumbnail_url}';
-  let data;
+// First page of the account's posts (newest first).
+async function mediaPage(token, s, fields, limit) {
   if (isFacebookToken(token)) {
     if (!s.igUserId) {
       const a = await resolveAccount(token);
       s.igUserId = a.id;
       if (!s.username) s.username = a.username;
     }
-    data = await graph(`/${API_VERSION}/${s.igUserId}/media`, { fields, limit: String(POSTS_PER_SYNC), access_token: token }, FB_GRAPH);
-  } else {
-    data = await graph(`/${API_VERSION}/me/media`, { fields, limit: String(POSTS_PER_SYNC), access_token: token });
+    return graph(`/${API_VERSION}/${s.igUserId}/media`, { fields, limit: String(limit), access_token: token }, FB_GRAPH);
   }
+  return graph(`/${API_VERSION}/me/media`, { fields, limit: String(limit), access_token: token });
+}
+
+async function fetchRecent(token, s) {
+  const data = await mediaPage(token, s, MEDIA_FIELDS, POSTS_PER_SYNC);
   return Array.isArray(data.data) ? data.data : [];
 }
+
+// Walk the account's posts page by page (100 a page, so a few requests cover
+// years of posts) until `enough()` says stop or maxPages is reached.
+async function walkMedia(token, s, fields, { maxPages = 10, enough = () => false } = {}) {
+  const out = [];
+  let data = await mediaPage(token, s, fields, 100);
+  for (let page = 1; ; page++) {
+    out.push(...(Array.isArray(data.data) ? data.data : []));
+    const next = data.paging?.next;
+    if (!next || page >= maxPages || enough(out)) break;
+    data = await graph(next, {}, isFacebookToken(token) ? FB_GRAPH : GRAPH);
+  }
+  return out;
+}
+
+// One post with fresh (unexpired) image links.
+const fetchMedia = (token, id) =>
+  graph(`/${API_VERSION}/${encodeURIComponent(id)}`, { fields: MEDIA_FIELDS, access_token: token }, isFacebookToken(token) ? FB_GRAPH : GRAPH);
 
 // Long-lived tokens can be renewed once they are a day old; each renewal
 // gives another 60 days.
@@ -185,21 +223,38 @@ function allowedMediaUrl(u) {
   }
 }
 
-async function importImage(url, alt) {
+async function importImage(url, alt, extra = {}) {
   if (!allowedMediaUrl(url)) throw new Error('unexpected image host');
   const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error(`image download failed (${res.status})`);
   const buffer = Buffer.from(await res.arrayBuffer());
   if (buffer.length > MAX_IMAGE_BYTES) throw new Error('image too large');
-  const photo = await photoFromBuffer(buffer, 'instagram', { alt: alt.slice(0, 200), source: 'instagram' });
+  const photo = await photoFromBuffer(buffer, 'instagram', { alt: alt.slice(0, 200), source: 'instagram', ...extra });
   db().photos.push(photo);
   return photo;
 }
 
-const imageUrlsOf = (m) => {
+// The images of a post, in order: every item of a carousel, and the cover
+// image (thumbnail_url) of videos and reels. Items without any image are
+// left out. `index` is the item's place in the post.
+const imagesOf = (m) => {
   const items = m.media_type === 'CAROUSEL_ALBUM' && m.children?.data?.length ? m.children.data : [m];
-  return items.map((c) => (c.media_type === 'VIDEO' ? c.thumbnail_url : c.media_url)).filter(Boolean);
+  return items
+    .map((c, index) => ({ url: c.media_type === 'VIDEO' ? c.thumbnail_url : c.media_url, childId: c.id || '', index }))
+    .filter((x) => x.url);
 };
+
+const statsOf = (m) => ({ likes: countOf(m.like_count), comments: countOf(m.comments_count) });
+
+// Store a post's like / comment counts on its story and the story's photos.
+function applyStats(story, m) {
+  const { likes, comments } = statsOf(m);
+  if (likes === null && comments === null) return false;
+  story.instagram = { ...story.instagram, likes, comments, statsAt: new Date().toISOString() };
+  const ids = new Set((story.gallery || []).map((g) => g.photoId));
+  for (const p of db().photos) if (ids.has(p.id) && p.source === 'instagram') p.likes = likes;
+  return true;
+}
 
 /* ----------------------------- sync ----------------------------- */
 
@@ -207,15 +262,20 @@ async function importPost(m, s) {
   const info = parseCaption(m.caption);
   const date = (m.timestamp || '').slice(0, 10);
   const couple = info.couple || `Instagram post ${date}`;
-  const photos = [];
-  for (const [i, url] of imageUrlsOf(m).entries()) {
-    try {
-      photos.push(await importImage(url, `${couple} ${i + 1}`.trim()));
-    } catch (err) {
-      console.error('[instagram] photo skipped:', m.id, err.message);
-    }
-  }
-  if (!photos.length) throw new Error('no photos could be downloaded');
+  const { likes } = statsOf(m);
+  const images = imagesOf(m);
+  // A few downloads at once (Instagram images are small, ~1080 px).
+  const photos = (
+    await mapLimit(images, 3, async (img) => {
+      try {
+        return await importImage(img.url, `${couple} ${img.index + 1}`.trim(), { likes, instagram: { mediaId: m.id, childId: img.childId, index: img.index } });
+      } catch (err) {
+        console.error('[instagram] photo skipped:', m.id, err.message);
+        return null;
+      }
+    })
+  ).filter(Boolean);
+  if (!photos.length) throw new Error(images.length ? 'no photos could be downloaded' : `no image in this post (${m.media_type || 'unknown type'})`);
   const d = db();
   const now = new Date().toISOString();
   const story = {
@@ -232,7 +292,7 @@ async function importPost(m, s) {
     bannerId: (photos.find((p) => p.orientation === 'landscape') || photos[0]).id,
     gallery: photos.map((p) => ({ id: newId(), photoId: p.id, size: 'auto', align: 'center', fit: 'cover', focusX: 50, focusY: 50, caption: '' })),
     published: Boolean(s.autoPublish),
-    instagram: { id: m.id, permalink: m.permalink || '', postedAt: m.timestamp || '' },
+    instagram: { id: m.id, permalink: m.permalink || '', postedAt: m.timestamp || '', ...statsOf(m), statsAt: now },
     createdAt: now,
     updatedAt: now,
   };
@@ -240,21 +300,40 @@ async function importPost(m, s) {
   return story;
 }
 
-let running = null;
+// One Instagram job at a time (sync, repair, likes, fill): they all change
+// the same stories and photos.
+let queue = Promise.resolve();
+function exclusive(fn) {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => {});
+  return run;
+}
+const fail = (message, status = 400) => Object.assign(new Error(message), { status, expose: true });
+const storyById = (id) => db().stories.find((x) => x.id === id);
+
+let syncing = null;
 
 // Fetch the newest posts and turn the ones not seen before into stories.
 export function syncInstagram() {
-  if (running) return running;
-  running = (async () => {
+  if (syncing) return syncing;
+  syncing = exclusive(async () => {
     await refresh();
     const s = ig();
     const token = tokenOf(s);
-    if (!token) throw Object.assign(new Error('Instagram is not connected yet.'), { status: 400, expose: true });
+    if (!token) throw fail('Instagram is not connected yet.');
     await maybeRefreshToken(s);
     const created = [];
     let skipped = 0;
+    let filled = null;
     try {
       const media = await fetchRecent(tokenOf(s), s);
+      // Like counts of posts already imported come along for free.
+      for (const m of media) {
+        const story = typeof s.imported[m.id] === 'string' && storyById(s.imported[m.id]);
+        if (story) applyStats(story, m);
+      }
+      const fresh = media.filter((m) => !s.imported[m.id]);
+      if (fresh.length && ephemeralPhotoStorage()) throw fail(STORAGE_ERROR, 503);
       // Oldest first, so stories are created in posting order.
       for (const m of media.slice().reverse()) {
         if (s.imported[m.id]) continue;
@@ -276,15 +355,206 @@ export function syncInstagram() {
       s.lastError = err.message;
       s.lastSync = new Date().toISOString();
       await save();
-      throw Object.assign(err, { status: 502, expose: true });
+      throw Object.assign(err, { status: err.status || 502, expose: true });
     }
+    if (created.length && s.autoFill) filled = fillFromInstagramNow();
     await save();
-    if (created.length) console.log(`[instagram] imported ${created.length} post(s)`);
-    return { created, skipped };
-  })().finally(() => {
-    running = null;
+    if (created.length) console.log(`[instagram] imported ${created.length} post(s)${filled ? '; homepage & portfolio refreshed' : ''}`);
+    return { created, skipped, filled };
+  }).finally(() => {
+    syncing = null;
   });
-  return running;
+  return syncing;
+}
+
+/* ----------------------------- likes ----------------------------- */
+
+// Re-read like / comment counts of every imported post: the account's posts
+// are listed 100 at a time (a handful of requests), not one request per post.
+export function refreshInstagramStats() {
+  return exclusive(async () => {
+    await refresh();
+    const s = ig();
+    const token = tokenOf(s);
+    if (!token) throw fail('Instagram is not connected yet.');
+    const wanted = new Set(Object.keys(s.imported).filter((id) => typeof s.imported[id] === 'string' && storyById(s.imported[id])));
+    if (!wanted.size) return { posts: 0, updated: 0, likesHidden: 0 };
+    const media = await walkMedia(token, s, STATS_FIELDS, {
+      maxPages: 20,
+      enough: (list) => list.filter((m) => wanted.has(m.id)).length >= wanted.size,
+    }).catch((err) => {
+      throw Object.assign(err, { status: 502, expose: true });
+    });
+    const found = media.filter((m) => wanted.has(m.id)).length;
+    let updated = 0;
+    let likesHidden = 0;
+    for (const m of media) {
+      if (!wanted.has(m.id)) continue;
+      if (countOf(m.like_count) === null) likesHidden++;
+      if (applyStats(storyById(s.imported[m.id]), m)) updated++;
+    }
+    s.statsAt = new Date().toISOString();
+    await save();
+    return { posts: wanted.size, found, updated, likesHidden };
+  });
+}
+
+/* ----------------------------- repair ----------------------------- */
+
+// Swap one photo for another everywhere it is used.
+function replacePhotoRefs(oldId, newId_) {
+  const d = db();
+  const swap = (x) => (x?.photoId === oldId ? { ...x, photoId: newId_ } : x);
+  for (const key of Object.keys(d.sections)) d.sections[key] = d.sections[key].map(swap);
+  for (const st of d.stories) {
+    if (st.coverId === oldId) st.coverId = newId_;
+    if (st.bannerId === oldId) st.bannerId = newId_;
+    st.gallery = (st.gallery || []).map(swap);
+  }
+  for (const post of d.posts) {
+    if (post.coverId === oldId) post.coverId = newId_;
+    post.blocks = (post.blocks || []).map((b) => (b.type === 'image' ? { ...b, item: swap(b.item) } : b.type === 'gallery' ? { ...b, items: b.items.map(swap) } : b));
+  }
+}
+
+// Remove references to photos that are gone (deleted records, or files that
+// no longer exist), so pages and editors don't keep pointing at them.
+function dropDeadRefs(dead) {
+  const d = db();
+  const ids = new Set(d.photos.map((p) => p.id));
+  const bad = (id) => !id || !ids.has(id) || dead.has(id);
+  let dropped = 0;
+  const keep = (x) => {
+    if (x && !bad(x.photoId)) return true;
+    dropped++;
+    return false;
+  };
+  for (const key of Object.keys(d.sections)) d.sections[key] = (d.sections[key] || []).filter(keep);
+  for (const st of d.stories) {
+    st.gallery = (st.gallery || []).filter(keep);
+    const first = st.gallery[0]?.photoId || null;
+    const shaped = (o) => st.gallery.map((g) => d.photos.find((p) => p.id === g.photoId)).find((p) => p?.orientation === o)?.id;
+    if (st.coverId && bad(st.coverId)) st.coverId = st.instagram ? shaped('portrait') || first : first;
+    if (st.bannerId && bad(st.bannerId)) st.bannerId = st.instagram ? shaped('landscape') || first : first;
+  }
+  for (const post of d.posts) {
+    if (post.coverId && bad(post.coverId)) post.coverId = null;
+    post.blocks = (post.blocks || [])
+      .filter((b) => !(b.type === 'image' && bad(b.item?.photoId)))
+      .map((b) => (b.type === 'gallery' ? { ...b, items: b.items.filter((x) => !bad(x.photoId)) } : b));
+  }
+  if (d.settings.logoId && bad(d.settings.logoId)) d.settings.logoId = '';
+  return dropped;
+}
+
+// Fix broken images of imported stories: every photo whose file is gone is
+// downloaded again from Instagram (fresh links, looked up by the post id) and
+// put back in the same places; photos of posts that were deleted on Instagram
+// are dropped. Safe to run again: healthy photos are left alone.
+export function repairInstagramImages() {
+  return exclusive(async () => {
+    await refresh();
+    forgetAvailability();
+    const d = db();
+    const s = ig();
+    const token = tokenOf(s);
+    const byId = new Map(d.photos.map((p) => [p.id, p]));
+    const stories = d.stories.filter((st) => st.instagram?.id);
+    // Which photos of imported stories are broken?
+    const candidates = [...new Set(stories.flatMap((st) => [...(st.gallery || []).map((g) => g.photoId), st.coverId, st.bannerId]).filter(Boolean))];
+    const checks = await mapLimit(candidates, 6, async (id) => [id, byId.has(id) && (await photoReachable(byId.get(id)))]);
+    const broken = new Set(checks.filter(([, ok]) => !ok).map(([id]) => id));
+    const out = { checked: candidates.length, broken: broken.size, redownloaded: 0, dropped: 0, unpublished: 0, failedPosts: [], otherMissing: 0 };
+    if (broken.size && !token) throw fail('Connect Instagram first: broken photos are downloaded again from Instagram.');
+    if (broken.size && ephemeralPhotoStorage()) throw fail(STORAGE_ERROR, 503);
+
+    const dead = new Set();
+    for (const st of stories) {
+      const gallery = st.gallery || [];
+      const bad = gallery.map((g, pos) => ({ g, pos })).filter(({ g }) => broken.has(g.photoId));
+      if (!bad.length) continue;
+      let m;
+      try {
+        m = await fetchMedia(token, st.instagram.id);
+      } catch (err) {
+        if (err.code === 190) throw Object.assign(err, { status: 502, expose: true });
+        // Post deleted on Instagram (or no longer readable): drop its broken photos.
+        console.error('[instagram] repair: post unavailable', st.instagram.id, err.message);
+        out.failedPosts.push({ story: st.couple, reason: err.message });
+        for (const { g } of bad) dead.add(g.photoId);
+        continue;
+      }
+      applyStats(st, m);
+      const images = imagesOf(m);
+      await mapLimit(bad, 3, async ({ g, pos }) => {
+        const old = byId.get(g.photoId);
+        // The item it came from: stored since this version, else its place in the gallery
+        // (imports keep the post's order).
+        const want = old?.instagram?.index ?? pos;
+        const img = images.find((x) => x.index === want) || (old?.instagram ? null : images[pos]);
+        if (!img) {
+          dead.add(g.photoId);
+          return;
+        }
+        try {
+          const fresh = await importImage(img.url, old?.alt || `${st.couple} ${img.index + 1}`, {
+            likes: countOf(m.like_count),
+            instagram: { mediaId: m.id, childId: img.childId, index: img.index },
+          });
+          replacePhotoRefs(g.photoId, fresh.id);
+          if (old) {
+            d.photos.splice(d.photos.indexOf(old), 1);
+            removePhotoFile(old);
+          }
+          out.redownloaded++;
+        } catch (err) {
+          console.error('[instagram] repair: download failed', m.id, err.message);
+          out.failedPosts.push({ story: st.couple, reason: err.message });
+          dead.add(g.photoId);
+        }
+      });
+    }
+    // Cover / banner ids that point at broken photos outside the gallery.
+    for (const id of broken) if (!dead.has(id) && d.photos.some((p) => p.id === id) && !d.stories.some((st) => st.gallery.some((g) => g.photoId === id))) dead.add(id);
+    out.dropped = dropDeadRefs(dead);
+    // Unrepairable photo records go too (their files are gone anyway).
+    d.photos = d.photos.filter((p) => !(dead.has(p.id) && p.source === 'instagram'));
+    for (const st of stories) {
+      if (st.published && !(st.gallery || []).length) {
+        st.published = false;
+        out.unpublished++;
+      }
+    }
+    // Other photos (uploads) whose files are gone can't be fetched again; report them.
+    forgetAvailability();
+    out.otherMissing = d.photos.filter((p) => p.source !== 'instagram' && !p.galleryId && !photoAvailable(p)).length;
+    await save();
+    return out;
+  });
+}
+
+/* ----------------------------- homepage & portfolio ----------------------------- */
+
+function fillFromInstagramNow() {
+  const d = db();
+  const plan = planFill(d, { isAvailable: photoAvailable });
+  if (!plan.poolSize) return null;
+  for (const [key, items] of Object.entries(plan.sections)) d.sections[key] = items;
+  ig().filledAt = new Date().toISOString();
+  return { summary: plan.summary, poolSize: plan.poolSize, likesKnown: plan.likesKnown };
+}
+
+// Replace the homepage picks and the portfolio with random most-liked
+// Instagram photos that fit each slot.
+export function fillFromInstagram() {
+  return exclusive(async () => {
+    await refresh();
+    forgetAvailability();
+    const out = fillFromInstagramNow();
+    if (!out) throw fail('There are no imported Instagram photos to use yet. Sync Instagram first (or repair broken images).');
+    await save();
+    return out;
+  });
 }
 
 // Mark the posts already on the account as seen, so only future posts are
@@ -318,6 +588,10 @@ export function instagramStatus() {
     hashtag: s.hashtag,
     autoPublish: s.autoPublish,
     category: s.category,
+    autoFill: Boolean(s.autoFill),
+    filledAt: s.filledAt || '',
+    statsAt: s.statsAt || '',
+    storageWarning: ephemeralPhotoStorage() ? STORAGE_ERROR : '',
   };
 }
 
@@ -349,6 +623,7 @@ export function updateInstagramOptions(b) {
   }
   if (typeof b.autoPublish === 'boolean') s.autoPublish = b.autoPublish;
   if (STORY_CATEGORIES.includes(b.category)) s.category = b.category;
+  if (typeof b.autoFill === 'boolean') s.autoFill = b.autoFill;
   return save();
 }
 
