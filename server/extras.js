@@ -3,7 +3,8 @@
 import express from 'express';
 import { db, save, newId, slugify } from './db.js';
 import { str, text, num, bool, dateStr, money } from './util.js';
-import { upload, photoFromUpload, removePhotoFile, photoOut } from './media.js';
+import { galleryUpload, galleryPhotoFromUpload, removePhotoFile, photoOut, openOriginal, originalInfo, attachment } from './media.js';
+import { writeZip } from './zip.js';
 import { hashPassword } from './auth.js';
 import { token } from './erp.js';
 import { reminders, dismiss } from './reminders.js';
@@ -13,6 +14,7 @@ import { cloudinaryEnabled } from './cloudinary.js';
 import { STORAGE } from './db.js';
 
 const byDateDesc = (a, b) => String(b).localeCompare(String(a));
+const ORIGINALS_PART = 100;
 
 /* ----------------------------- locations ----------------------------- */
 
@@ -110,6 +112,7 @@ export function adminExtras({ originFor }) {
       hasPassword: Boolean(g.passwordHash), allowDownload: g.allowDownload, published: g.published, expiresAt: g.expiresAt || '', message: g.message || '',
       coverId: g.coverId, photoCount: g.photoIds.length, favourites: g.favourites || [], favouritesLimit: g.favouritesLimit || 0,
       favouritesSubmittedAt: g.favouritesSubmittedAt || '', favouritesNote: g.favouritesNote || '', views: g.views || 0, createdAt: g.createdAt,
+      favouriteParts: Math.ceil((g.favourites || []).length / ORIGINALS_PART), originalParts: Math.ceil(g.photoIds.length / ORIGINALS_PART),
       cover: photoOut(photos.find((p) => p.id === (g.coverId || g.photoIds[0]))),
     };
   };
@@ -131,7 +134,7 @@ export function adminExtras({ originFor }) {
     const g = gallery(req.params.id);
     if (!g) return res.status(404).json({ error: 'Not found' });
     const byId = new Map(d().photos.map((p) => [p.id, p]));
-    res.json({ ...galleryOut(g), photos: g.photoIds.map((id) => byId.get(id)).filter(Boolean).map((p) => ({ ...photoOut(p), name: p.name || '' })) });
+    res.json({ ...galleryOut(g), photos: g.photoIds.map((id) => byId.get(id)).filter(Boolean).map((p) => ({ ...photoOut(p), name: p.name || '', hasOriginal: Boolean(p.original), originalExt: originalInfo(p).ext })) });
   });
   r.put('/galleries/:id', (req, res) => {
     const g = gallery(req.params.id);
@@ -179,17 +182,17 @@ export function adminExtras({ originFor }) {
     save();
     res.json({ ok: true });
   });
-  r.post('/galleries/:id/photos', upload.array('files', 50), async (req, res) => {
+  r.post('/galleries/:id/photos', galleryUpload.array('files', 20), async (req, res) => {
     const g = gallery(req.params.id);
     if (!g) return res.status(404).json({ error: 'Not found' });
     const created = [];
     const failed = [];
     for (const f of req.files || []) {
       try {
-        const p = await photoFromUpload(f, { galleryId: g.id });
+        const p = await galleryPhotoFromUpload(f, { galleryId: g.id });
         d().photos.push(p);
         g.photoIds.push(p.id);
-        created.push({ ...photoOut(p), name: p.name });
+        created.push({ ...photoOut(p), name: p.name, hasOriginal: true, originalExt: p.original.ext });
       } catch (err) {
         console.error('[gallery upload]', f.originalname, err.message);
         failed.push(f.originalname);
@@ -209,6 +212,50 @@ export function adminExtras({ originFor }) {
     if (g.coverId === p.id) g.coverId = null;
     save();
     res.json({ ok: true });
+  });
+  // The photographer's original files (as uploaded, not the clients' WebP).
+  r.get('/galleries/:id/photos/:photoId/original', async (req, res, next) => {
+    try {
+      const g = gallery(req.params.id);
+      const p = g && g.photoIds.includes(req.params.photoId) && d().photos.find((x) => x.id === req.params.photoId);
+      if (!p) return res.status(404).json({ error: 'Not found' });
+      const info = originalInfo(p, `${g.title.replace(/[^\w -]+/g, '').trim() || 'gallery'}-${p.id.slice(0, 6)}`);
+      const stream = await openOriginal(p);
+      res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name) });
+      if (p.original?.size) res.set('Content-Length', String(p.original.size));
+      stream.on('error', (err) => {
+        console.error('[original download]', err.message);
+        if (res.headersSent) res.destroy();
+        else next(err);
+      });
+      stream.pipe(res);
+    } catch (err) {
+      next(err);
+    }
+  });
+  r.get('/galleries/:id/originals.zip', async (req, res, next) => {
+    try {
+      const g = gallery(req.params.id);
+      if (!g) return res.status(404).json({ error: 'Not found' });
+      const byId = new Map(d().photos.map((p) => [p.id, p]));
+      const favs = req.query.only === 'favourites';
+      const photos = (favs ? (g.favourites || []).filter((id) => g.photoIds.includes(id)) : g.photoIds).map((id) => byId.get(id)).filter(Boolean);
+      if (!photos.length) return res.status(404).json({ error: favs ? 'The client has not picked any favourites yet.' : 'This gallery has no photos.' });
+      const parts = Math.max(1, Math.ceil(photos.length / ORIGINALS_PART));
+      const part = Math.min(parts, Math.max(1, Math.round(num(req.query.part, 1, 1000, 1))));
+      const slice = photos.slice((part - 1) * ORIGINALS_PART, part * ORIGINALS_PART);
+      const base = g.title.replace(/[^\w -]+/g, '').trim() || 'gallery';
+      res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': attachment(`${base} - ${favs ? 'favourites ' : ''}originals${parts > 1 ? ` - part ${part} of ${parts}` : ''}.zip`) });
+      await writeZip(
+        res,
+        slice.map((p, i) => ({ name: originalInfo(p, `${base} ${String((part - 1) * ORIGINALS_PART + i + 1).padStart(4, '0')}`).name, open: () => openOriginal(p) })), // writeZip de-duplicates names
+      );
+    } catch (err) {
+      if (res.headersSent) {
+        console.error('[originals zip]', err.message);
+        res.destroy();
+      } else next(err);
+    }
   });
   r.get('/galleries/:id/favourites.txt', (req, res) => {
     const g = gallery(req.params.id);

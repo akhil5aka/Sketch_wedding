@@ -72,7 +72,7 @@ const head = (cols) => cols.map((t, i) => ({ text: t.toUpperCase(), fontSize: 7.
 
 // Shared A4 layout: letterhead, document number, two party columns, an items
 // table, totals, extra content and text blocks.
-function buildDoc(s, logo, { kind, number, meta = [], parties = [], items, totalRows = [], extra = [], blocks = [], thanks, title }) {
+function buildDoc(s, logo, { kind, number, meta = [], parties = [], items, itemsTable, totalRows = [], extra = [], blocks = [], thanks, title }) {
   const money = moneyFor(s);
   const name = s.legalName || s.siteName || '';
   const contact = [s.businessAddress, [s.phone, s.email].filter(Boolean).join('  ·  '), s.gstin ? `GSTIN: ${s.gstin}` : ''].filter(Boolean).join('\n');
@@ -113,6 +113,7 @@ function buildDoc(s, logo, { kind, number, meta = [], parties = [], items, total
         columnGap: 24,
         margin: [0, 0, 0, 20],
       },
+      itemsTable,
       items && {
         table: {
           headerRows: 1,
@@ -164,7 +165,30 @@ function totalsRows(money, totals, taxRate, opts = {}) {
   return rows;
 }
 
-export function quotePdf(q, totals, s, logo) {
+// Quotation table grouped by section, at the detail level the studio chose
+// (every price, a price per section, or the total only).
+function quoteTable(cq, money) {
+  const priced = cq.view === 'items';
+  const cols = priced ? 4 : 2;
+  const heading = (t, amount) => {
+    const row = [{ text: t.toUpperCase(), bold: true, fontSize: 8.5, characterSpacing: 1, color: GOLD, colSpan: priced ? 4 : 1, margin: [0, 4, 0, 0] }];
+    if (priced) row.push('', '', '');
+    else row.push({ text: amount != null ? money(amount) : '', alignment: 'right', bold: true, margin: [0, 4, 0, 0] });
+    return row;
+  };
+  const body = [priced ? head(['Description', 'Qty', 'Rate', 'Amount']) : head(['Description', cq.view === 'sections' ? 'Amount' : ''])];
+  for (const sec of cq.sections) {
+    if (cq.sections.length > 1 || sec.name !== 'Services') body.push(heading(sec.name, sec.amount));
+    for (const l of sec.lines)
+      body.push(priced
+        ? [{ text: l.description || '' }, { text: String(l.qty), alignment: 'right' }, { text: money(l.rate), alignment: 'right' }, { text: money(l.amount), alignment: 'right' }]
+        : [{ text: `•  ${l.description || ''}`, color: '#44403c' }, '']);
+  }
+  return { table: { headerRows: 1, widths: priced ? ['*', 34, 80, 86] : ['*', 100], body: body.map((r) => r.slice(0, cols)) }, layout: tableLayout };
+}
+
+// cq: clientQuote(q), the client-safe view (no costs or margin).
+export function quotePdf(q, cq, s, logo) {
   const money = moneyFor(s);
   return buildDoc(s, logo, {
     kind: 'QUOTATION',
@@ -175,8 +199,8 @@ export function quotePdf(q, totals, s, logo) {
       ['Prepared for', q.client.name, [q.client.address, q.client.phone, q.client.email]],
       ['Event', q.title, [q.eventDate && shortDate(q.eventDate)]],
     ],
-    items: q.items,
-    totalRows: totalsRows(money, totals, q.taxRate),
+    itemsTable: quoteTable(cq, money),
+    totalRows: totalsRows(money, cq.totals, q.taxRate),
     blocks: [['Notes', q.notes], ['Terms', q.terms], ['Payment details', s.bankDetails]],
     thanks: 'Thank you for considering us for your celebration.',
   });

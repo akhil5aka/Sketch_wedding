@@ -9,9 +9,10 @@ import { db, save, newId } from './db.js';
 import { DEFAULT_SETTINGS } from './seed.js';
 import { str, text, num, dateStr, money } from './util.js';
 import { ERP } from '../src/shared/erp.js';
-import { quoteTotals, convertQuote, recordPayment, bookingTotals, invoiceFor, sendQuote, sendInvoice, sendReceipt, token } from './erp.js';
+import { clientQuote } from '../src/shared/quote.js';
+import { convertQuote, recordPayment, bookingTotals, invoiceFor, sendQuote, sendInvoice, sendReceipt, token } from './erp.js';
 import { notify } from './notify.js';
-import { photoOut, openPhoto } from './media.js';
+import { photoOut, openPhoto, clientFileInfo, attachment } from './media.js';
 import { writeZip } from './zip.js';
 import { signKey, verifyKey, verifyPassword } from './auth.js';
 
@@ -76,7 +77,7 @@ function quoteView(q) {
   const b = q.bookingId && db().bookings.find((x) => x.id === q.bookingId);
   return {
     number: q.number, title: q.title, client: { name: q.client.name }, issueDate: q.issueDate, validUntil: q.validUntil, eventDate: q.eventDate,
-    items: q.items.map((i) => ({ description: i.description, qty: i.qty, rate: i.rate })), discount: q.discount, taxRate: q.taxRate, totals: quoteTotals(q),
+    ...clientQuote(q), taxRate: q.taxRate,
     notes: q.notes, terms: q.terms, status: q.status, expired, acceptedAt: q.acceptedAt || '', acceptedBy: q.acceptedBy || '',
     canAccept: (q.status === 'sent' || q.status === 'draft') && !expired,
     portalToken: b?.portalToken || '',
@@ -390,18 +391,21 @@ export function clientRouter() {
       const base = g.title.replace(/[^\w -]+/g, '').trim() || 'gallery';
       const single = req.query.photo && photos.find((p) => p.id === req.query.photo);
       if (single) {
-        const ext = (single.url.match(/\.(jpe?g|png|webp|gif|avif)(\?|$)/i)?.[1] || 'jpg').toLowerCase();
-        res.set({ 'Content-Type': `image/${ext === 'jpg' ? 'jpeg' : ext}`, 'Content-Disposition': `attachment; filename="${(single.name || `${base}-${single.id.slice(0, 6)}.${ext}`).replace(/"/g, '')}"` });
-        (await openPhoto(single)).pipe(res);
+        // Clients only ever get the public file: a WebP for photos uploaded with originals.
+        const info = clientFileInfo(single, `${base}-${single.id.slice(0, 6)}`);
+        const stream = await openPhoto(single);
+        res.set({ 'Content-Type': info.mime, 'Content-Disposition': attachment(info.name) });
+        stream.on('error', (err) => {
+          console.error('[gallery download]', err.message);
+          res.destroy();
+        });
+        stream.pipe(res);
         return;
       }
       res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${base}${req.query.only === 'favourites' ? ' - favourites' : ''}${parts > 1 ? ` - part ${part} of ${parts}` : ''}.zip"` });
       await writeZip(
         res,
-        slice.map((p, i) => {
-          const ext = (p.url.match(/\.(jpe?g|png|webp|gif|avif)(\?|$)/i)?.[1] || 'jpg').toLowerCase();
-          return { name: p.name || `${base} ${String((part - 1) * PART + i + 1).padStart(4, '0')}.${ext}`, open: () => openPhoto(p) };
-        }),
+        slice.map((p, i) => ({ name: clientFileInfo(p, `${base} ${String((part - 1) * PART + i + 1).padStart(4, '0')}`).name, open: () => openPhoto(p) })),
       );
     } catch (err) {
       if (res.headersSent) {

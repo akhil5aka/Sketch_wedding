@@ -4,6 +4,48 @@ import { api, useApi } from '../../lib/api';
 import { Loading, ErrorState } from '../../components/site/Status';
 import { ContactStudio, Panel, fmtDate, fmtMoney, usePrivatePage } from './common';
 
+// Section-grouped lines, priced at the level of detail the studio chose.
+function QuoteLines({ q, money }) {
+  const priced = q.view === 'items';
+  const showHeads = q.sections.length > 1 || q.sections[0]?.name !== 'Services';
+  return (
+    <table className="mt-8 w-full text-left">
+      <thead>
+        <tr className="border-b border-ink/30 text-[11px] uppercase tracking-[0.15em] text-ink/50">
+          <th className="py-3 font-normal">Description</th>
+          {priced && <><th className="hidden py-3 text-right font-normal sm:table-cell">Qty</th><th className="hidden py-3 text-right font-normal sm:table-cell">Rate</th></>}
+          <th className="py-3 text-right font-normal">{q.view === 'total' ? '' : 'Amount'}</th>
+        </tr>
+      </thead>
+      {q.sections.map((s, k) => (
+        <tbody key={k}>
+          {showHeads && (
+            <tr className="border-b border-ink/10">
+              <th colSpan={priced ? 4 : 1} className="pb-2 pt-5 text-[11px] font-normal uppercase tracking-[0.2em] text-gold-dark">{s.name}</th>
+              {!priced && <td className="pb-2 pt-5 text-right tabular-nums">{s.amount != null && money(s.amount)}</td>}
+            </tr>
+          )}
+          {s.lines.map((i, n) => (
+            <tr key={n} className="border-b border-ink/10 align-top">
+              <td className="py-3 pr-4" colSpan={priced ? 1 : 2}>
+                {priced ? i.description : <span className="font-light">{i.description}</span>}
+                {priced && i.qty !== 1 && <span className="block text-xs text-ink/50 sm:hidden">{i.qty} × {money(i.rate)}</span>}
+              </td>
+              {priced && (
+                <>
+                  <td className="hidden py-3 text-right tabular-nums sm:table-cell">{i.qty}</td>
+                  <td className="hidden py-3 text-right tabular-nums sm:table-cell">{money(i.rate)}</td>
+                  <td className="py-3 text-right tabular-nums">{money(i.amount)}</td>
+                </>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      ))}
+    </table>
+  );
+}
+
 export default function QuotePage() {
   const { token } = useParams();
   const { data: q, loading, error, setData } = useApi(`/client/quote/${token}`);
@@ -59,19 +101,7 @@ export default function QuotePage() {
             <div><p className="eyebrow mb-1 !text-ink/50">Prepared for</p><p className="text-lg">{q.client.name}</p></div>
             <div><p className="eyebrow mb-1 !text-ink/50">Event</p><p className="text-lg">{q.title}</p>{q.eventDate && <p className="text-ink/60">{fmtDate(q.eventDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>}</div>
           </div>
-          <table className="mt-8 w-full text-left">
-            <thead><tr className="border-b border-ink/30 text-[11px] uppercase tracking-[0.15em] text-ink/50"><th className="py-3 font-normal">Description</th><th className="hidden py-3 text-right font-normal sm:table-cell">Qty</th><th className="hidden py-3 text-right font-normal sm:table-cell">Rate</th><th className="py-3 text-right font-normal">Amount</th></tr></thead>
-            <tbody>
-              {q.items.map((i, n) => (
-                <tr key={n} className="border-b border-ink/10 align-top">
-                  <td className="py-3 pr-4">{i.description}{i.qty !== 1 && <span className="block text-xs text-ink/50 sm:hidden">{i.qty} × {money(i.rate)}</span>}</td>
-                  <td className="hidden py-3 text-right tabular-nums sm:table-cell">{i.qty}</td>
-                  <td className="hidden py-3 text-right tabular-nums sm:table-cell">{money(i.rate)}</td>
-                  <td className="py-3 text-right tabular-nums">{money(i.qty * i.rate)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <QuoteLines q={q} money={money} />
           <dl className="ml-auto mt-6 max-w-xs space-y-1.5 text-sm">
             <div className="flex justify-between"><dt className="text-ink/60">Subtotal</dt><dd className="tabular-nums">{money(q.totals.subtotal)}</dd></div>
             {q.totals.discount > 0 && <div className="flex justify-between"><dt className="text-ink/60">Discount</dt><dd className="tabular-nums">− {money(q.totals.discount)}</dd></div>}

@@ -45,3 +45,21 @@ export const cloudinaryDelete = (publicId) => call('destroy', { public_id: publi
 // A private (signed-URL only) raw file, overwritten on each upload with the same name.
 export const cloudinaryUploadRaw = (buffer, name) =>
   call('upload', { folder: `${FOLDER}/backups`, public_id: name, type: 'authenticated', overwrite: 'true' }, { buffer, mimetype: 'application/json', originalname: name }, 'raw');
+
+// Private originals of client-gallery photos: stored byte-for-byte as an
+// 'authenticated' raw file (no public URL), fetched back through the signed
+// private download API. Returns { publicId }.
+export async function cloudinaryUploadPrivate(buffer, name, mimetype) {
+  const out = await call('upload', { folder: `${FOLDER}/originals`, public_id: name, type: 'authenticated' }, { buffer, mimetype, originalname: name }, 'raw');
+  return { publicId: out.public_id };
+}
+
+export const cloudinaryDeletePrivate = (publicId) => call('destroy', { public_id: publicId, type: 'authenticated' }, null, 'raw');
+
+// Signed, short-lived URL that downloads a private raw file (Cloudinary's
+// "private_download_url"). Only ever fetched server-side.
+export function cloudinaryPrivateUrl(publicId) {
+  const params = { public_id: publicId, type: 'authenticated', attachment: 'true', expires_at: Math.floor(Date.now() / 1000) + 600, timestamp: Math.floor(Date.now() / 1000) };
+  const q = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])), api_key: parsed.key, signature: sign(params) });
+  return `https://api.cloudinary.com/v1_1/${parsed.cloud}/raw/download?${q}`;
+}

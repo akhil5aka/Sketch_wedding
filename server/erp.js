@@ -9,6 +9,7 @@ import { ERP } from '../src/shared/erp.js';
 import { DEFAULT_SETTINGS } from './seed.js';
 import { quotePdf, invoicePdf, receiptPdf, loadLogo } from './quotePdf.js';
 import { channelOf } from '../src/shared/erp.js';
+import { quoteTotals as totalsOf, clientLines, clientQuote, sectionsOf, DEFAULT_RATE_CARD, DEFAULT_SECTIONS, QUOTE_TIERS, CLIENT_VIEWS, ITEM_KINDS, UNITS } from '../src/shared/quote.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => {
@@ -30,6 +31,58 @@ function nextNumber(prefix, items, field) {
 const cleanClient = (c = {}) => ({ name: str(c.name, 150), phone: str(c.phone, 40), email: str(c.email, 200), address: str(c.address, 400) });
 
 /* ----------------------------- sanitisers ----------------------------- */
+
+const cleanQuoteItem = (i) => ({
+  id: idOrNew(i.id),
+  kind: oneOf(i.kind, ITEM_KINDS, 'item'),
+  description: str(i.description, 500),
+  qty: num(i.qty, 0, 1e6, 1),
+  days: num(i.days, 0, 1000, 1),
+  unit: oneOf(i.unit, UNITS, 'day'),
+  cost: money(i.cost ?? i.rate),
+});
+// Sections of cost items, margin, discount, tax and what the client sees:
+// shared by quotations and the Base/Medium/High/Premium templates.
+const cleanPricing = (q) => ({
+  sections: list(sectionsOf(q), 20).map((sec) => ({ id: idOrNew(sec.id), name: str(sec.name, 120) || 'Section', items: list(sec.items, 100).map(cleanQuoteItem) })),
+  margin: num(q.margin, 0, 1000, 0),
+  discount: money(q.discount),
+  taxRate: num(q.taxRate, 0, 100, 0),
+  clientView: oneOf(q.clientView, CLIENT_VIEWS.map((v) => v.id), 'items'),
+  tier: oneOf(q.tier, QUOTE_TIERS.map((t) => t.id), ''),
+});
+const cleanTemplate = (t) => ({ ...cleanPricing(t), title: str(t.title, 200), notes: text(t.notes, 5000) });
+
+const cleanRateCard = (c = {}) => ({
+  crew: list(c.crew, 100).map((x) => ({ id: idOrNew(x.id), name: str(x.name, 200) || 'Crew', unit: oneOf(x.unit, UNITS, 'day'), cost: money(x.cost), section: str(x.section, 120) })),
+  albums: list(c.albums, 100).map((x) => ({ id: idOrNew(x.id), name: str(x.name, 200) || 'Album', cost: money(x.cost) })),
+  sections: list(c.sections, 20).map((x) => str(x, 120)).filter(Boolean),
+  margin: num(c.margin, 0, 1000, 30),
+});
+export const rateCard = () => db().quoteSetup || { ...DEFAULT_RATE_CARD, sections: DEFAULT_SECTIONS, margin: 30 };
+
+// Starting templates for the four tiers, built from the default rate card.
+function defaultTemplates() {
+  const crew = Object.fromEntries(DEFAULT_RATE_CARD.crew.map((c) => [c.id, c]));
+  const album = Object.fromEntries(DEFAULT_RATE_CARD.albums.map((a) => [a.id, a]));
+  const c = (id, qty, days) => ({ kind: 'crew', description: crew[id].name, qty, days, unit: crew[id].unit, cost: crew[id].cost });
+  const a = (id, qty = 1) => ({ kind: 'album', description: album[id].name, qty, days: 1, unit: 'item', cost: album[id].cost });
+  const make = (tier, title, margin, pre, prod, post) => ({
+    tier, title, margin, discount: 0, taxRate: 0, clientView: 'sections', notes: '',
+    sections: [
+      { name: 'Pre-production', items: pre },
+      { name: 'Production (shoot days)', items: prod },
+      { name: 'Post-production', items: post },
+    ],
+  });
+  return [
+    make('basic', 'Base: wedding day photography', 30, [c('planning', 1, 1)], [c('candid', 1, 1), c('traditional', 1, 1)], [c('photoedit', 1, 3), a('standard')]),
+    make('medium', 'Medium: photography & films', 30, [c('planning', 1, 1)], [c('candid', 1, 2), c('traditional', 1, 2), c('cinema', 1, 2)], [c('photoedit', 1, 5), c('videoedit', 1, 5), c('albumdesign', 1, 1), a('standard')]),
+    make('high', 'High: full wedding coverage', 35, [c('planning', 1, 1), c('prewed', 1, 1)], [c('candid', 2, 2), c('traditional', 1, 2), c('cinema', 1, 2), c('video', 1, 2), c('drone', 1, 1)], [c('photoedit', 1, 7), c('videoedit', 1, 8), c('albumdesign', 1, 1), a('premium'), a('mini', 2)]),
+    make('premium', 'Premium: the complete story', 40, [c('planning', 1, 2), c('prewed', 1, 2)], [c('candid', 2, 3), c('traditional', 2, 3), c('cinema', 2, 3), c('video', 1, 3), c('drone', 1, 2), c('assistant', 2, 3), c('travel', 4, 3)], [c('photoedit', 1, 10), c('videoedit', 1, 12), c('albumdesign', 1, 1), a('luxury'), a('mini', 2)]),
+  ].map((t) => ({ ...cleanTemplate(t), updatedAt: '' }));
+}
+const quoteTemplates = () => (db().quoteTemplates ||= defaultTemplates());
 
 const clean = {
   bookings: (b, prev) => ({
@@ -76,9 +129,7 @@ const clean = {
     issueDate: dateStr(q.issueDate) || prev?.issueDate || today(),
     validUntil: dateStr(q.validUntil),
     eventDate: dateStr(q.eventDate),
-    items: list(q.items, 100).map((i) => ({ id: idOrNew(i.id), description: str(i.description, 500), qty: num(i.qty, 0, 1e6, 1), rate: money(i.rate) })),
-    discount: money(q.discount),
-    taxRate: num(q.taxRate, 0, 100, 0),
+    ...cleanPricing(q),
     notes: text(q.notes, 5000),
     terms: text(q.terms, 5000),
     status: oneOf(q.status, ERP.quoteStatuses.map((s) => s.id), 'draft'),
@@ -103,13 +154,7 @@ const clean = {
 
 /* ----------------------------- computed fields ----------------------------- */
 
-export function quoteTotals(q) {
-  const subtotal = q.items.reduce((s, i) => s + i.qty * i.rate, 0);
-  const discount = Math.min(q.discount, subtotal);
-  const taxable = subtotal - discount;
-  const tax = Math.round(taxable * q.taxRate) / 100;
-  return { subtotal, discount, taxable, tax, total: Math.round((taxable + tax) * 100) / 100 };
-}
+export const quoteTotals = totalsOf;
 
 function bookingMoney(b) {
   const paid = db().transactions.filter((t) => t.type === 'income' && t.bookingId === b.id).reduce((s, t) => s + t.amount, 0);
@@ -128,7 +173,7 @@ const decorate = {
       openDeliverables: b.deliverables.filter((d) => d.status !== 'delivered').length,
     };
   },
-  quotes: (q) => ({ ...q, totals: quoteTotals(q) }),
+  quotes: (q) => ({ ...q, sections: sectionsOf(q), margin: q.margin || 0, clientView: q.clientView || 'items', tier: q.tier || '', totals: quoteTotals(q) }),
   tasks: (t) => t,
   transactions: (t) => t,
   events: (e) => e,
@@ -195,7 +240,7 @@ export function invoiceFor(b) {
   }
   const q = b.quoteId && d.quotes.find((x) => x.id === b.quoteId);
   const fromQuote = q && Math.abs(quoteTotals(q).total - b.amount) < 1;
-  const items = fromQuote ? q.items : [{ description: b.packageName || b.title, qty: 1, rate: b.amount }];
+  const items = fromQuote ? clientLines(q) : [{ description: b.packageName || b.title, qty: 1, rate: b.amount }];
   const taxRate = fromQuote ? q.taxRate : 0;
   const totals = fromQuote ? quoteTotals(q) : { subtotal: b.amount, discount: 0, taxable: b.amount, tax: 0, total: b.amount };
   const payments = d.transactions
@@ -227,7 +272,7 @@ const logoNow = (s) => loadLogo(db().photos.find((p) => p.id === s.logoId)?.url)
 
 export async function sendQuote(res, q, inline) {
   const s = settingsNow();
-  sendPdf(res, await quotePdf(q, quoteTotals(q), s, await logoNow(s)), fileName('Quotation', q.number, q.client.name || 'client'), inline);
+  sendPdf(res, await quotePdf(q, clientQuote(q), s, await logoNow(s)), fileName('Quotation', q.number, q.client.name || 'client'), inline);
 }
 export async function sendInvoice(res, b, inline) {
   const s = settingsNow();
@@ -281,6 +326,23 @@ export function erpRouter() {
       res.json({ ok: true });
     });
   }
+
+  // Rate card (crew and album costs) and the Base/Medium/High/Premium templates.
+  r.get('/quote-setup', (_req, res) => res.json(rateCard()));
+  r.put('/quote-setup', (req, res) => {
+    db().quoteSetup = cleanRateCard(req.body || {});
+    save();
+    res.json(db().quoteSetup);
+  });
+  const templateOut = (t) => ({ ...t, totals: quoteTotals(t) });
+  r.get('/quote-templates', (_req, res) => res.json(QUOTE_TIERS.map((x) => quoteTemplates().find((t) => t.tier === x.id)).filter(Boolean).map(templateOut)));
+  r.put('/quote-templates/:tier', (req, res) => {
+    if (!QUOTE_TIERS.some((x) => x.id === req.params.tier)) return res.status(404).json({ error: 'Unknown tier' });
+    const t = { ...cleanTemplate({ ...(req.body || {}), tier: req.params.tier }), updatedAt: new Date().toISOString() };
+    db().quoteTemplates = [...quoteTemplates().filter((x) => x.tier !== t.tier), t];
+    save();
+    res.json(templateOut(t));
+  });
 
   r.get('/quotes/:id/pdf', async (req, res, next) => {
     try {

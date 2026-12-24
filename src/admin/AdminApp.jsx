@@ -19,6 +19,7 @@ import BookingEditor from './pages/BookingEditor';
 import DeliveriesPage from './pages/DeliveriesPage';
 import TasksPage from './pages/TasksPage';
 import QuotesPage from './pages/QuotesPage';
+import RateCardPage from './pages/RateCardPage';
 import QuoteEditor from './pages/QuoteEditor';
 import QuotePrint from './pages/QuotePrint';
 import FinancePage from './pages/FinancePage';
@@ -223,6 +224,8 @@ function Shell({ user, basePath, menu, setMenu, logout }) {
                 <Route path="tasks" element={<TasksPage />} />
                 <Route path="quotes" element={<QuotesPage base={basePath} />} />
                 <Route path="quotes/:id" element={<QuoteEditor base={basePath} />} />
+                <Route path="quotes/tiers/:tier" element={<QuoteEditor key="tier" base={basePath} template />} />
+                <Route path="quotes/rates" element={<RateCardPage base={basePath} />} />
                 {role === 'owner' && <Route path="finance" element={<FinancePage base={basePath} />} />}
                 <Route path="galleries" element={<GalleriesPage base={basePath} />} />
                 <Route path="galleries/:id" element={<GalleryEditor base={basePath} />} />

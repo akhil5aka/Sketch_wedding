@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { useApi } from '../../lib/api';
+import { clientQuote } from '../../shared/quote';
 import { shortDate, useBusiness, useMoney } from '../erp/util';
 
 // A clean A4 page for printing or "Save as PDF".
@@ -13,7 +14,9 @@ export default function QuotePrint() {
     if (q) document.title = `Quotation ${q.number} · ${q.client.name}`;
   }, [q]);
   if (!q || !biz.siteName) return <p className="p-10 font-sans text-sm">Loading…</p>;
-  const t = q.totals;
+  const cq = clientQuote(q);
+  const t = cq.totals;
+  const priced = cq.view === 'items';
   return (
     <div className="min-h-screen bg-stone-100 py-8 font-sans text-stone-900 print:bg-white print:py-0">
       <div className="mx-auto mb-4 flex max-w-[210mm] justify-end gap-2 print:hidden">
@@ -45,12 +48,23 @@ export default function QuotePrint() {
           </div>
         </section>
         <table className="w-full text-sm">
-          <thead><tr className="border-y border-stone-300 text-left text-xs uppercase tracking-wide text-stone-500"><th className="py-2">Description</th><th className="w-16 py-2 text-right">Qty</th><th className="w-32 py-2 text-right">Rate</th><th className="w-32 py-2 text-right">Amount</th></tr></thead>
-          <tbody>
-            {q.items.map((i) => (
-              <tr key={i.id} className="border-b border-stone-100 align-top"><td className="py-2.5 pr-4">{i.description}</td><td className="py-2.5 text-right tabular-nums">{i.qty}</td><td className="py-2.5 text-right tabular-nums">{money(i.rate)}</td><td className="py-2.5 text-right tabular-nums">{money(i.qty * i.rate)}</td></tr>
-            ))}
-          </tbody>
+          <thead><tr className="border-y border-stone-300 text-left text-xs uppercase tracking-wide text-stone-500"><th className="py-2">Description</th>{priced && <><th className="w-16 py-2 text-right">Qty</th><th className="w-32 py-2 text-right">Rate</th></>}<th className="w-32 py-2 text-right">{cq.view === 'total' ? '' : 'Amount'}</th></tr></thead>
+          {cq.sections.map((s, k) => (
+            <tbody key={k}>
+              {(cq.sections.length > 1 || s.name !== 'Services') && (
+                <tr className="border-b border-stone-200">
+                  <th colSpan={priced ? 4 : 1} className="pb-1.5 pt-4 text-left text-xs font-semibold uppercase tracking-widest text-amber-800">{s.name}</th>
+                  {!priced && <td className="pb-1.5 pt-4 text-right font-medium tabular-nums">{s.amount != null && money(s.amount)}</td>}
+                </tr>
+              )}
+              {s.lines.map((i, n) => (
+                <tr key={n} className="border-b border-stone-100 align-top">
+                  <td className="py-2 pr-4" colSpan={priced ? 1 : 2}>{priced ? i.description : `• ${i.description}`}</td>
+                  {priced && <><td className="py-2 text-right tabular-nums">{i.qty}</td><td className="py-2 text-right tabular-nums">{money(i.rate)}</td><td className="py-2 text-right tabular-nums">{money(i.amount)}</td></>}
+                </tr>
+              ))}
+            </tbody>
+          ))}
         </table>
         <div className="ml-auto mt-4 w-72 space-y-1.5 text-sm">
           <div className="flex justify-between"><span className="text-stone-500">Subtotal</span><span className="tabular-nums">{money(t.subtotal)}</span></div>
